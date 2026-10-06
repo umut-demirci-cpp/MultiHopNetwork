@@ -3,6 +3,8 @@ package com.bil499.multihopnetwork
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
+import android.widget.Button
+import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import com.bil499.multihopnetwork.ble.AndroidBleTransport
@@ -18,9 +20,7 @@ class MainActivity : ComponentActivity() {
 
             val allGranted = permissions.values.all { it }
 
-            if (allGranted) {
-                bleTransport.startAdvertising()
-            } else {
+            if (!allGranted) {
                 println("BLE permissions denied")
             }
         }
@@ -31,6 +31,43 @@ class MainActivity : ComponentActivity() {
         bleTransport = AndroidBleTransport(this)
 
         requestBluetoothPermissions()
+
+        // Basit test ekranı
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(50, 100, 50, 50)
+        }
+
+        val advertiseButton = Button(this).apply {
+            text = "START ADVERTISING"
+
+            setOnClickListener {
+                bleTransport.startAdvertising()
+            }
+        }
+
+        val scanButton = Button(this).apply {
+            text = "START SCANNING"
+
+            setOnClickListener {
+                bleTransport.startScanning()
+            }
+        }
+
+        val stopButton = Button(this).apply {
+            text = "STOP BLE"
+
+            setOnClickListener {
+                bleTransport.stopScanning()
+                bleTransport.stopAdvertising()
+            }
+        }
+
+        layout.addView(advertiseButton)
+        layout.addView(scanButton)
+        layout.addView(stopButton)
+
+        setContentView(layout)
     }
 
     private fun requestBluetoothPermissions() {
@@ -57,6 +94,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+
+        bleTransport.stopScanning()
         bleTransport.stopAdvertising()
     }
 }

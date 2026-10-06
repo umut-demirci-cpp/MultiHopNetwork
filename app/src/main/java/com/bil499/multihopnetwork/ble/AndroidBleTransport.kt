@@ -12,6 +12,10 @@ import android.os.ParcelUuid
 import androidx.core.app.ActivityCompat
 import java.util.UUID
 import android.util.Log
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 
 class AndroidBleTransport(
     private val context: Context
@@ -41,6 +45,30 @@ class AndroidBleTransport(
         override fun onStartFailure(errorCode: Int) {
             super.onStartFailure(errorCode)
             Log.e("MultiHopBLE", "BLE advertising failed: $errorCode")
+        }
+    }
+
+    private val scanCallback = object : ScanCallback() {
+
+        override fun onScanResult(
+            callbackType: Int,
+            result: ScanResult
+        ) {
+            super.onScanResult(callbackType, result)
+
+            Log.d(
+                "MultiHopBLE",
+                "Node found: ${result.device.address}, RSSI: ${result.rssi}"
+            )
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            super.onScanFailed(errorCode)
+
+            Log.e(
+                "MultiHopBLE",
+                "BLE scan failed: $errorCode"
+            )
         }
     }
 
@@ -87,10 +115,53 @@ class AndroidBleTransport(
     }
 
     override fun startScanning() {
-        // Bir sonraki aşamada
+
+        if (ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_SCAN
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.e("MultiHopBLE", "BLUETOOTH_SCAN permission missing")
+            return
+        }
+
+        val scanner = bluetoothAdapter.bluetoothLeScanner
+
+        if (scanner == null) {
+            Log.e("MultiHopBLE", "BLE scanner unavailable")
+            return
+        }
+
+        val filter = ScanFilter.Builder()
+            .setServiceUuid(ParcelUuid(SERVICE_UUID))
+            .build()
+
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+
+        scanner.startScan(
+            listOf(filter),
+            settings,
+            scanCallback
+        )
+
+        Log.d("MultiHopBLE", "BLE scanning started")
     }
 
     override fun stopScanning() {
-        // Bir sonraki aşamada
+
+        if (ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_SCAN
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+
+        bluetoothAdapter.bluetoothLeScanner
+            ?.stopScan(scanCallback)
+
+        Log.d("MultiHopBLE", "BLE scanning stopped")
     }
 }
