@@ -11,34 +11,81 @@ import com.bil499.multihopnetwork.ble.AndroidBleTransport
 
 class MainActivity : ComponentActivity() {
 
+    /*
+     * Android üzerindeki gerçek BLE işlemlerini gerçekleştiren sınıf.
+     *
+     * Activity doğrudan Bluetooth API'leriyle uğraşmak yerine
+     * advertising ve scanning işlemlerini bu sınıfa gönderir.
+     */
     private lateinit var bleTransport: AndroidBleTransport
 
+
+    /*
+     * Android'in çalışma zamanında istediği Bluetooth izinlerinin
+     * sonucunu burada alıyoruz.
+     *
+     * Kullanıcı gerekli izinlerden herhangi birini reddederse
+     * BLE işlemleri düzgün çalışmayabilir.
+     */
     private val bluetoothPermissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { permissions ->
 
-            val allGranted = permissions.values.all { it }
+            val allGranted =
+                permissions.values.all { it }
 
             if (!allGranted) {
                 println("BLE permissions denied")
             }
         }
 
+
+    /*
+     * Activity ilk oluşturulduğunda çalışan fonksiyon.
+     *
+     * Burada:
+     * 1. BLE sınıfı oluşturulur.
+     * 2. Gerekli izinler istenir.
+     * 3. Test için üç buton oluşturulur.
+     */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        bleTransport = AndroidBleTransport(this)
+        /*
+         * AndroidBleTransport nesnesini oluşturuyoruz.
+         * Bundan sonra BLE işlemlerini bu nesne üzerinden yapacağız.
+         */
+        bleTransport =
+            AndroidBleTransport(this)
 
+        /*
+         * BLE işlemleri için gereken Android izinlerini kullanıcıdan iste.
+         */
         requestBluetoothPermissions()
 
-        // Basit test ekranı
+
+        /*
+         * Şimdilik basit bir test arayüzü kullanıyoruz.
+         *
+         * Projenin bu aşamasında amacımız güzel bir kullanıcı
+         * arayüzü yapmak değil, BLE fonksiyonlarını gerçek
+         * cihazlarda kolayca test edebilmek.
+         */
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(50, 100, 50, 50)
         }
 
+
+        /*
+         * Bu butona basıldığında cihaz BLE advertisement
+         * yayınlamaya başlar.
+         *
+         * Diğer cihazlar scanning yaparak bu cihazı keşfedebilir.
+         */
         val advertiseButton = Button(this).apply {
+
             text = "START ADVERTISING"
 
             setOnClickListener {
@@ -46,7 +93,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+
+        /*
+         * Bu butona basıldığında cihaz çevrede
+         * bizim Service UUID'mizi yayınlayan BLE cihazlarını arar.
+         */
         val scanButton = Button(this).apply {
+
             text = "START SCANNING"
 
             setOnClickListener {
@@ -54,7 +107,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+
+        /*
+         * Aktif scanning ve advertising işlemlerinin
+         * ikisini de durdurur.
+         */
         val stopButton = Button(this).apply {
+
             text = "STOP BLE"
 
             setOnClickListener {
@@ -63,6 +122,10 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+
+        /*
+         * Oluşturduğumuz butonları ekrana ekliyoruz.
+         */
         layout.addView(advertiseButton)
         layout.addView(scanButton)
         layout.addView(stopButton)
@@ -70,6 +133,18 @@ class MainActivity : ComponentActivity() {
         setContentView(layout)
     }
 
+
+    /*
+     * Android sürümüne göre gerekli Bluetooth izinlerini ister.
+     *
+     * Android 12 (API 31) ve üzerinde:
+     * - BLUETOOTH_SCAN
+     * - BLUETOOTH_ADVERTISE
+     * - BLUETOOTH_CONNECT
+     *
+     * Eski Android sürümlerinde BLE scanning için
+     * konum izni kullanılır.
+     */
     private fun requestBluetoothPermissions() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -92,6 +167,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    /*
+     * Activity kapatılırken açık kalan BLE işlemlerini durduruyoruz.
+     *
+     * Böylece uygulama kapandıktan sonra gereksiz yere
+     * scanning veya advertising devam etmez.
+     */
     override fun onDestroy() {
         super.onDestroy()
 
