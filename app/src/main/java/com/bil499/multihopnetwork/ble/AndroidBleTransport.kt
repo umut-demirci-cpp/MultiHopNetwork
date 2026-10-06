@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.ParcelUuid
 import androidx.core.app.ActivityCompat
 import java.util.UUID
+import android.util.Log
 
 class AndroidBleTransport(
     private val context: Context
@@ -34,12 +35,12 @@ class AndroidBleTransport(
 
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             super.onStartSuccess(settingsInEffect)
-            println("BLE advertising started")
+            Log.d("MultiHopBLE", "BLE advertising started")
         }
 
         override fun onStartFailure(errorCode: Int) {
             super.onStartFailure(errorCode)
-            println("BLE advertising failed: $errorCode")
+            Log.e("MultiHopBLE", "BLE advertising failed: $errorCode")
         }
     }
 
