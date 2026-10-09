@@ -311,12 +311,15 @@ class BleGattClient(
     }
 
     /*
-    * Bağlı olduğumuz BLE cihazına metin mesajı gönderir.
-    *
-    * Mesaj önce UTF-8 formatında ByteArray'e çevrilir.
-    * Daha sonra GATT characteristic üzerinden gönderilir.
-    */
-    fun sendMessage(message: String) {
+     * BLE üzerinden ham byte verisi gönderir.
+     *
+     * PacketCodec tarafından oluşturulan paketler
+     * bu fonksiyona ByteArray olarak verilebilir.
+     *
+     * BLE katmanı paketin içeriğini yorumlamaz.
+     * Yalnızca karşı cihaza taşır.
+     */
+    fun sendBytes(data: ByteArray) {
 
         // Aktif GATT bağlantısını kontrol et.
         val gatt = bluetoothGatt
@@ -353,9 +356,6 @@ class BleGattClient(
             return
         }
 
-        // Mesajı byte dizisine dönüştür.
-        val data = message.toByteArray(Charsets.UTF_8)
-
         /*
          * Android 13 ve üzerindeki güncel API ile
          * characteristic'e yazma isteği gönder.
@@ -388,10 +388,28 @@ class BleGattClient(
         }
 
         if (result == 0) {
-            Log.d("MultiHopBLE", "GATT message write requested: $message")
+            Log.d(
+                "MultiHopBLE",
+                "GATT byte write requested: ${data.size} bytes"
+            )
         } else {
             Log.e("MultiHopBLE", "GATT message write could not start: $result")
         }
+    }
+
+    /*
+     * Metin mesajlarını göndermek için yardımcı fonksiyon.
+     *
+    * Metni UTF-8 formatında byte dizisine dönüştürür
+    * ve asıl gönderme işlemini sendBytes() fonksiyonuna bırakır.
+    *
+    * Böylece eski Hello testimiz çalışmaya devam eder.
+    */
+    fun sendMessage(message: String) {
+
+        val data = message.toByteArray(Charsets.UTF_8)
+
+        sendBytes(data)
     }
 
 

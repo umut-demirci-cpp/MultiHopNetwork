@@ -22,6 +22,14 @@ class AndroidBleTransport(
 ) : BleTransport {
 
     /*
+    * GATT Client nesnesi dışarıdan bağlanacak.
+    *
+    * MainActivity'de zaten oluşturduğumuz
+    * BleGattClient nesnesini tekrar oluşturmayacağız.
+    */
+    var gattClient: BleGattClient? = null
+
+    /*
      * Android'in Bluetooth servisine erişmek için BluetoothManager kullanılır.
      * BluetoothAdapter ise cihazın Bluetooth donanımı üzerinden
      * BLE advertising ve scanning işlemlerini yapmamızı sağlar.
@@ -59,6 +67,12 @@ class AndroidBleTransport(
      * Advertising başarılı başlarsa onStartSuccess,
      * hata oluşursa onStartFailure çağrılır.
      */
+
+    /*
+    * BLE üzerinden gelen ham veriyi diğer modüllere
+    * iletmek için kullanılacak callback.
+    */
+    override var onBytesReceived: ((ByteArray) -> Unit)? = null
     private val advertiseCallback = object : AdvertiseCallback() {
 
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -319,5 +333,30 @@ class AndroidBleTransport(
             "MultiHopBLE",
             "BLE scanning stopped"
         )
+    }
+
+    /*
+     * Gelen ham byte verisini GATT Client üzerinden gönderir.
+     *
+     * BLE Transport katmanı paketin içeriğini yorumlamaz.
+     */
+    override fun sendBytes(data: ByteArray) {
+
+        val client = gattClient
+
+        if (client == null) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot send bytes: GATT Client not attached"
+            )
+            return
+        }
+
+        Log.d(
+            "MultiHopBLE",
+            "Transport forwarding ${data.size} bytes to GATT Client"
+        )
+
+        client.sendBytes(data)
     }
 }

@@ -17,6 +17,13 @@ import android.bluetooth.BluetoothGatt
 class BleGattServer(
     private val context: Context
 ) {
+    /*
+    * BLE üzerinden yeni bir veri geldiğinde çalışacak callback.
+    *
+    * Gelen veriyi ByteArray olarak diğer modüllere iletir.
+    * BLE katmanı paketin içeriğini yorumlamaz.
+    */
+    var onBytesReceived: ((ByteArray) -> Unit)? = null
 
     /*
      * Android'in Bluetooth servisine erişmek için BluetoothManager kullanılır.
@@ -134,16 +141,39 @@ class BleGattServer(
                 if (validRequest) {
 
                     /*
-                     * BLE üzerinden gelen veri ByteArray biçimindedir.
-                     * UTF-8 kullanarak okunabilir metne dönüştürüyoruz.
+                     * Gelen ham byte verisini kopyalıyoruz.
+                     * Böylece BLE callback'inden bağımsız olarak
+                     * diğer modüller bu veriyi kullanabilir.
                      */
-                    val message = value.toString(Charsets.UTF_8)
+                    val receivedData = value.copyOf()
+
+                    Log.d(
+                        "MultiHopBLE",
+                        "GATT bytes received: ${receivedData.size} bytes"
+                    )
+
+                    /*
+                     * Eski Hello testini takip edebilmek için
+                     * mesajı metin olarak da logluyoruz.
+                     *
+                     * Gerçek paketlerde bu metin gösterimi
+                     * kullanılmayacak.
+                     */
+                    val message = receivedData.toString(Charsets.UTF_8)
 
                     Log.d(
                         "MultiHopBLE",
                         "GATT message received: $message"
                     )
+
+                    /*
+                     * Gelen byte verisini BLE dışındaki
+                     * modüllere bildiriyoruz.
+                     */
+                    onBytesReceived?.invoke(receivedData)
+
                 } else {
+
                     Log.e(
                         "MultiHopBLE",
                         "Unsupported GATT write request"
