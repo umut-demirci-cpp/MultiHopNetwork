@@ -15,6 +15,7 @@ import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import java.util.UUID
+import android.bluetooth.BluetoothDevice
 
 class AndroidBleTransport(
     private val context: Context
@@ -43,6 +44,14 @@ class AndroidBleTransport(
     private val SERVICE_UUID =
         UUID.fromString("12345678-1234-1234-1234-123456789abc")
 
+    /*
+    * Scanning sırasında bir BLE cihazı bulunduğunda
+    * bu callback aracılığıyla diğer sınıflara haber vereceğiz.
+    *
+    * Şimdilik null çünkü henüz callback'i kullanan
+    * bir sınıf tanımlanmadı.
+    */
+    var onDeviceFound: ((BluetoothDevice) -> Unit)? = null
 
     /*
      * BLE advertising işleminin sonucunu takip eden callback.
@@ -96,6 +105,14 @@ class AndroidBleTransport(
                 "MultiHopBLE",
                 "Node found: ${result.device.address}, RSSI: ${result.rssi}"
             )
+
+            /*
+            * Bulduğumuz BluetoothDevice nesnesini
+            * callback üzerinden diğer sınıflara iletiyoruz.
+            *
+            * Böylece GATT Client bu cihaza bağlanabilecek.
+            */
+            onDeviceFound?.invoke(result.device)
         }
 
         override fun onScanFailed(errorCode: Int) {

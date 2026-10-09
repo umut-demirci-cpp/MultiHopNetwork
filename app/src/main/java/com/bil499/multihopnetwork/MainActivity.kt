@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import com.bil499.multihopnetwork.ble.AndroidBleTransport
 import com.bil499.multihopnetwork.ble.BleGattServer
+import com.bil499.multihopnetwork.ble.BleGattClient
+import android.util.Log
 
 class MainActivity : ComponentActivity() {
 
@@ -26,6 +28,18 @@ class MainActivity : ComponentActivity() {
     * servislerimize erişebilir.
     */
     private lateinit var bleGattServer: BleGattServer
+
+    /*
+    * BLE üzerinden başka bir cihazın GATT Server'ına
+    * bağlanmamızı sağlayan Client nesnesi.
+    */
+    private lateinit var bleGattClient: BleGattClient
+
+    /*
+     * Aynı cihaza tekrar tekrar bağlantı isteği
+     * göndermemek için kullanılan kontrol değişkeni.
+     */
+    private var connectionRequested = false
 
 
     /*
@@ -69,6 +83,32 @@ class MainActivity : ComponentActivity() {
 
         bleGattServer =
             BleGattServer(this)
+
+        // GATT Client nesnesini oluştur.
+        bleGattClient = BleGattClient(this)
+
+        /*
+         * Scanning sırasında ilk uygun cihaz bulunduğunda
+         * yalnızca bir kez GATT bağlantısı başlat.
+         */
+        bleTransport.onDeviceFound = { device ->
+
+            if (connectionRequested) {
+
+                connectionRequested = false
+
+                Log.d(
+                    "MultiHopBLE",
+                    "Connecting to discovered BLE device"
+                )
+
+                // Tekrar tekrar cihaz bulmayı durdur.
+                bleTransport.stopScanning()
+
+                // Bulunan cihaza GATT bağlantısı başlat.
+                bleGattClient.connect(device)
+            }
+        }
 
         /*
          * BLE işlemleri için gereken Android izinlerini kullanıcıdan iste.
@@ -134,6 +174,24 @@ class MainActivity : ComponentActivity() {
         }
 
         /*
+        * Bu buton çevredeki MultiHop cihazlarını arar.
+        * İlk uygun cihaz bulunduğunda GATT bağlantısı başlatır.
+        */
+        val connectButton = Button(this).apply {
+
+            text = "CONNECT TO BLE DEVICE"
+
+            setOnClickListener {
+
+                // Yeni bağlantı denemesine izin ver.
+                connectionRequested = true
+
+                // BLE taramasını başlat.
+                bleTransport.startScanning()
+            }
+        }
+
+        /*
          * Aktif scanning ve advertising işlemlerinin
          * ikisini de durdurur.
          */
@@ -142,14 +200,16 @@ class MainActivity : ComponentActivity() {
             text = "STOP BLE"
 
             setOnClickListener {
-                // Aktif BLE taramasını durdur.
+                // Tarama ve yayın işlemlerini durdur.
                 bleTransport.stopScanning()
-
-                // BLE yayınını durdur.
                 bleTransport.stopAdvertising()
 
-                // GATT Server'ı kapat.
+                // GATT bağlantısını ve Server'ı kapat.
+                bleGattClient.disconnect()
                 bleGattServer.stopServer()
+
+                // Yeni bağlantı denemesine izin ver.
+                connectionRequested = false
             }
         }
 
@@ -160,6 +220,7 @@ class MainActivity : ComponentActivity() {
         layout.addView(advertiseButton)
         layout.addView(scanButton)
         layout.addView(gattServerButton)
+        layout.addView(connectButton)
         layout.addView(stopButton)
 
         setContentView(layout)
@@ -209,9 +270,12 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
 
-        // Activity yok edilirken BLE kaynaklarını serbest bırak.
+        bleTransport.onDeviceFound = null
+
         bleTransport.stopScanning()
         bleTransport.stopAdvertising()
+
+        bleGattClient.disconnect()
         bleGattServer.stopServer()
     }
 }
