@@ -8,6 +8,7 @@ import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import com.bil499.multihopnetwork.ble.AndroidBleTransport
+import com.bil499.multihopnetwork.ble.BleGattServer
 
 class MainActivity : ComponentActivity() {
 
@@ -18,6 +19,13 @@ class MainActivity : ComponentActivity() {
      * advertising ve scanning işlemlerini bu sınıfa gönderir.
      */
     private lateinit var bleTransport: AndroidBleTransport
+
+    /*
+    * Bu nesne telefon veya tablet üzerinde GATT Server açmamızı sağlar.
+    * Böylece başka bir BLE cihazı bağlandığında
+    * servislerimize erişebilir.
+    */
+    private lateinit var bleGattServer: BleGattServer
 
 
     /*
@@ -58,6 +66,9 @@ class MainActivity : ComponentActivity() {
          */
         bleTransport =
             AndroidBleTransport(this)
+
+        bleGattServer =
+            BleGattServer(this)
 
         /*
          * BLE işlemleri için gereken Android izinlerini kullanıcıdan iste.
@@ -107,6 +118,20 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        /*
+         * Bu buton cihaz üzerinde GATT Server açar.
+         *
+         * Server açıldığında MultiHop Service ve
+         * veri aktarımı için kullanılacak Characteristic oluşturulur.
+         */
+        val gattServerButton = Button(this).apply {
+
+            text = "START GATT SERVER"
+
+            setOnClickListener {
+                bleGattServer.startServer()
+            }
+        }
 
         /*
          * Aktif scanning ve advertising işlemlerinin
@@ -117,8 +142,14 @@ class MainActivity : ComponentActivity() {
             text = "STOP BLE"
 
             setOnClickListener {
+                // Aktif BLE taramasını durdur.
                 bleTransport.stopScanning()
+
+                // BLE yayınını durdur.
                 bleTransport.stopAdvertising()
+
+                // GATT Server'ı kapat.
+                bleGattServer.stopServer()
             }
         }
 
@@ -128,6 +159,7 @@ class MainActivity : ComponentActivity() {
          */
         layout.addView(advertiseButton)
         layout.addView(scanButton)
+        layout.addView(gattServerButton)
         layout.addView(stopButton)
 
         setContentView(layout)
@@ -177,7 +209,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
 
+        // Activity yok edilirken BLE kaynaklarını serbest bırak.
         bleTransport.stopScanning()
         bleTransport.stopAdvertising()
+        bleGattServer.stopServer()
     }
 }
