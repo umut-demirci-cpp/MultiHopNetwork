@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.app.ActivityCompat
+import java.util.UUID
 
 class BleGattClient(
     private val context: Context
@@ -20,6 +21,20 @@ class BleGattClient(
      * Başlangıçta bağlantı olmadığı için null değerindedir.
      */
     private var bluetoothGatt: BluetoothGatt? = null
+
+    /*
+    * Telefonun GATT Server üzerinde sunduğu
+    * MultiHop servisinin benzersiz kimliği.
+    */
+    private val SERVICE_UUID =
+        UUID.fromString("12345678-1234-1234-1234-123456789abc")
+
+    /*
+     * İleride mesaj gönderip almak için
+     * kullanacağımız characteristic'in kimliği.
+     */
+    private val CHARACTERISTIC_UUID =
+        UUID.fromString("87654321-4321-4321-4321-cba987654321")
 
 
     /*
@@ -82,8 +97,30 @@ class BleGattClient(
                     )
 
                     /*
-                     * Mevcut GATT bağlantısı koptuğunda çalışır.
+                     * Telefonla bağlantı kuruldu.
+                     * Şimdi telefonun sunduğu GATT servislerini arıyoruz.
                      */
+
+                    if (ActivityCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.BLUETOOTH_CONNECT
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
+
+                        val discoveryStarted = gatt.discoverServices()
+
+                        if (discoveryStarted) {
+                            Log.d(
+                                "MultiHopBLE",
+                                "GATT service discovery started"
+                            )
+                        } else {
+                            Log.e(
+                                "MultiHopBLE",
+                                "GATT service discovery could not start"
+                            )
+                        }
+                    }
                 } else if (
                     newState == BluetoothProfile.STATE_DISCONNECTED
                 ) {
@@ -106,6 +143,71 @@ class BleGattClient(
                         bluetoothGatt = null
                     }
                 }
+            }
+            /*
+            * Servis keşfi tamamlandığında Android tarafından çağrılır.
+            *
+            * Önce MultiHop servisini, ardından mesajlaşma için
+            * kullanacağımız characteristic'i kontrol eder.
+            */
+            override fun onServicesDiscovered(
+                gatt: BluetoothGatt,
+                status: Int
+            ) {
+                super.onServicesDiscovered(gatt, status)
+
+                // Servis keşfinin başarılı olup olmadığını kontrol et.
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+
+                    Log.e(
+                        "MultiHopBLE",
+                        "GATT service discovery failed: $status"
+                    )
+
+                    return
+                }
+
+                Log.d(
+                    "MultiHopBLE",
+                    "GATT services discovered successfully"
+                )
+
+                // Telefonun MultiHop servisini bulmaya çalış.
+                val service = gatt.getService(SERVICE_UUID)
+
+                if (service == null) {
+
+                    Log.e(
+                        "MultiHopBLE",
+                        "MultiHop service not found"
+                    )
+
+                    return
+                }
+
+                Log.d(
+                    "MultiHopBLE",
+                    "MultiHop service found"
+                )
+
+                // MultiHop servisinin içindeki characteristic'i bul.
+                val characteristic =
+                    service.getCharacteristic(CHARACTERISTIC_UUID)
+
+                if (characteristic == null) {
+
+                    Log.e(
+                        "MultiHopBLE",
+                        "MultiHop characteristic not found"
+                    )
+
+                    return
+                }
+
+                Log.d(
+                    "MultiHopBLE",
+                    "MultiHop characteristic found"
+                )
             }
         }
 
