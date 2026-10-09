@@ -30,6 +30,14 @@ class AndroidBleTransport(
     var gattClient: BleGattClient? = null
 
     /*
+    * GATT Server nesnesi dışarıdan bağlanır.
+    *
+    * MainActivity'de oluşturulan mevcut nesneyi
+    * kullanacağız. İkinci bir server oluşturmayacağız.
+    */
+    var gattServer: BleGattServer? = null
+
+    /*
      * Android'in Bluetooth servisine erişmek için BluetoothManager kullanılır.
      * BluetoothAdapter ise cihazın Bluetooth donanımı üzerinden
      * BLE advertising ve scanning işlemlerini yapmamızı sağlar.
@@ -358,5 +366,26 @@ class AndroidBleTransport(
         )
 
         client.sendBytes(data)
+    }
+
+    /*
+    * GATT Server ile Transport katmanını birbirine bağlar.
+    *
+    * Server'a gelen ham veriler doğrudan
+    * BleTransport.onBytesReceived üzerinden iletilir.
+    */
+    fun attachGattServer(server: BleGattServer) {
+
+        gattServer = server
+
+        server.onBytesReceived = { data ->
+
+            Log.d(
+                "MultiHopBLE",
+                "Transport received ${data.size} bytes from GATT Server"
+            )
+
+            onBytesReceived?.invoke(data)
+        }
     }
 }

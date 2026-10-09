@@ -96,21 +96,10 @@ class MainActivity : ComponentActivity() {
         bleTransport.gattClient = bleGattClient
 
         /*
-        * GATT Server üzerinden gelen byte verilerini
-        * AndroidBleTransport katmanına aktarıyoruz.
-        *
-        * Böylece diğer modüller gelen paketleri
-        * BleTransport üzerinden dinleyebilecek.
+        * Mevcut GATT Server nesnesini
+        * AndroidBleTransport katmanına bağlıyoruz.
         */
-        bleGattServer.onBytesReceived = { data ->
-
-            Log.d(
-                "MultiHopBLE",
-                "MainActivity received ${data.size} bytes from GATT Server"
-            )
-
-            bleTransport.onBytesReceived?.invoke(data)
-        }
+        bleTransport.attachGattServer(bleGattServer)
 
         /*
          * Scanning sırasında ilk uygun cihaz bulunduğunda
