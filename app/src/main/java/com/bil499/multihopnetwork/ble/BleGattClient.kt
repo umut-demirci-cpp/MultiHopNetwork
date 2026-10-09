@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import java.util.UUID
+import android.bluetooth.BluetoothGattCharacteristic
 
 class BleGattClient(
     private val context: Context
@@ -208,6 +209,44 @@ class BleGattClient(
                     "MultiHopBLE",
                     "MultiHop characteristic found"
                 )
+
+                /*
+                * Test amacıyla servis keşfi başarılı olduğunda
+                * telefona otomatik olarak Hello mesajı gönderiyoruz.
+                *
+                * İleride bunu kullanıcı arayüzünden göndereceğiz.
+                */
+                sendMessage("Hello")
+            }
+
+            /*
+            * Characteristic'e yazma işlemi tamamlandığında
+            * Android tarafından çağrılır.
+            *
+            * Böylece mesajın BLE üzerinden yazılıp
+            * yazılmadığını kontrol edebiliriz.
+            */
+            override fun onCharacteristicWrite(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                super.onCharacteristicWrite(gatt, characteristic, status)
+
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+
+                    Log.d(
+                        "MultiHopBLE",
+                        "GATT message written successfully"
+                    )
+
+                } else {
+
+                    Log.e(
+                        "MultiHopBLE",
+                        "GATT message write failed: $status"
+                    )
+                }
             }
         }
 
@@ -269,6 +308,90 @@ class BleGattClient(
             "MultiHopBLE",
             "GATT connection requested"
         )
+    }
+
+    /*
+    * Bağlı olduğumuz BLE cihazına metin mesajı gönderir.
+    *
+    * Mesaj önce UTF-8 formatında ByteArray'e çevrilir.
+    * Daha sonra GATT characteristic üzerinden gönderilir.
+    */
+    fun sendMessage(message: String) {
+
+        // Aktif GATT bağlantısını kontrol et.
+        val gatt = bluetoothGatt
+
+        if (gatt == null) {
+            Log.e("MultiHopBLE", "Cannot send message: GATT not connected")
+            return
+        }
+
+        // Bluetooth bağlantı iznini kontrol et.
+        if (ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.e("MultiHopBLE", "BLUETOOTH_CONNECT permission missing")
+            return
+        }
+
+        // Telefonun MultiHop servisini bul.
+        val service = gatt.getService(SERVICE_UUID)
+
+        if (service == null) {
+            Log.e("MultiHopBLE", "Cannot send message: service not found")
+            return
+        }
+
+        // Mesaj yazacağımız characteristic'i bul.
+        val characteristic =
+            service.getCharacteristic(CHARACTERISTIC_UUID)
+
+        if (characteristic == null) {
+            Log.e("MultiHopBLE", "Cannot send message: characteristic not found")
+            return
+        }
+
+        // Mesajı byte dizisine dönüştür.
+        val data = message.toByteArray(Charsets.UTF_8)
+
+        /*
+         * Android 13 ve üzerindeki güncel API ile
+         * characteristic'e yazma isteği gönder.
+         */
+        val result = if (android.os.Build.VERSION.SDK_INT >= 33) {
+
+            gatt.writeCharacteristic(
+                characteristic,
+                data,
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            )
+
+        } else {
+
+            // Android 12 ve altındaki cihazlar için eski yöntem.
+            @Suppress("DEPRECATION")
+            characteristic.value = data
+
+            characteristic.writeType =
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+
+            @Suppress("DEPRECATION")
+            gatt.writeCharacteristic(characteristic).let {
+                if (it) {
+                    0 // Yazma isteği başarıyla başlatıldı.
+                } else {
+                    -1 // Yazma isteği başlatılamadı.
+                }
+            }
+        }
+
+        if (result == 0) {
+            Log.d("MultiHopBLE", "GATT message write requested: $message")
+        } else {
+            Log.e("MultiHopBLE", "GATT message write could not start: $result")
+        }
     }
 
 

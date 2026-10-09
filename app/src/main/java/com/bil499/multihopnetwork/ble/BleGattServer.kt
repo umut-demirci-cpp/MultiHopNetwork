@@ -11,6 +11,8 @@ import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import java.util.UUID
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
 
 class BleGattServer(
     private val context: Context
@@ -85,6 +87,94 @@ class BleGattServer(
                         "MultiHopBLE",
                         "GATT Service adding failed: $status"
                     )
+                }
+            }
+
+            /*
+            * Başka bir BLE cihazı characteristic'e veri yazmak
+            * istediğinde Android bu fonksiyonu çağırır.
+            *
+            * Örneğin tablet "Hello" mesajını gönderdiğinde
+            * bu fonksiyon telefon üzerinde çalışacaktır.
+            */
+            override fun onCharacteristicWriteRequest(
+                device: BluetoothDevice,
+                requestId: Int,
+                characteristic: BluetoothGattCharacteristic,
+                preparedWrite: Boolean,
+                responseNeeded: Boolean,
+                offset: Int,
+                value: ByteArray
+            ) {
+                super.onCharacteristicWriteRequest(
+                    device,
+                    requestId,
+                    characteristic,
+                    preparedWrite,
+                    responseNeeded,
+                    offset,
+                    value
+                )
+
+                /*
+                 * Şimdilik yalnızca bizim MultiHop characteristic'imize
+                 * yapılan normal yazma isteklerini kabul ediyoruz.
+                 */
+                val validRequest =
+                    characteristic.uuid == CHARACTERISTIC_UUID &&
+                            !preparedWrite &&
+                            offset == 0
+
+                val status = if (validRequest) {
+                    BluetoothGatt.GATT_SUCCESS
+                } else {
+                    BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                }
+
+                if (validRequest) {
+
+                    /*
+                     * BLE üzerinden gelen veri ByteArray biçimindedir.
+                     * UTF-8 kullanarak okunabilir metne dönüştürüyoruz.
+                     */
+                    val message = value.toString(Charsets.UTF_8)
+
+                    Log.d(
+                        "MultiHopBLE",
+                        "GATT message received: $message"
+                    )
+                } else {
+                    Log.e(
+                        "MultiHopBLE",
+                        "Unsupported GATT write request"
+                    )
+                }
+
+                /*
+                 * Client cevap bekliyorsa yazma işleminin
+                 * sonucunu kendisine bildiriyoruz.
+                 */
+                if (responseNeeded) {
+
+                    if (ActivityCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.BLUETOOTH_CONNECT
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
+
+                        gattServer?.sendResponse(
+                            device,
+                            requestId,
+                            status,
+                            0,
+                            null
+                        )
+                    } else {
+                        Log.e(
+                            "MultiHopBLE",
+                            "Cannot send GATT response: permission missing"
+                        )
+                    }
                 }
             }
         }
