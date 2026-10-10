@@ -78,6 +78,43 @@ class BleGattClient(
 
 
     /*
+     * Bağlantısı kapanan BLE cihazının
+     * PeerConnection kaydını haritadan siler.
+     *
+     * Yalnızca verilen GATT nesnesine ait
+     * kaydı kaldırır.
+     *
+     * Böylece ileride birden fazla cihaz
+     * bağlı olduğunda diğer cihazların
+     * kayıtları etkilenmez.
+     */
+    private fun removePeerConnection(gatt: BluetoothGatt) {
+
+        synchronized(connectionsLock) {
+
+            /*
+             * Bağlantısı kapanan GATT nesnesinin
+             * hangi cihaza ait olduğunu buluyoruz.
+             */
+            val peerAddress = connections.entries.firstOrNull {
+                it.value.gatt === gatt
+            }?.key
+
+            if (peerAddress != null) {
+
+                // Yalnızca ilgili cihazın kaydını sil.
+                connections.remove(peerAddress)
+
+                Log.d(
+                    "MultiHopBLE",
+                    "Peer connection removed: $peerAddress"
+                )
+            }
+        }
+    }
+
+
+    /*
     * GATT bağlantı durumu değiştiğinde çalışacak callback.
     *
     * true  = bağlantı kuruldu
@@ -248,6 +285,9 @@ class BleGattClient(
 
                     clearWriteQueue()
 
+                    // Hata veren bağlantının cihaz kaydını kaldır.
+                    removePeerConnection(gatt)
+
                     updateState(BleConnectionState.DISCONNECTED)
 
                     /*
@@ -360,6 +400,9 @@ class BleGattClient(
                 ) {
 
                     clearWriteQueue()
+
+                    // Bağlantısı kesilen cihazın kaydını kaldır.
+                    removePeerConnection(gatt)
 
                     Log.d(
                         "MultiHopBLE",
