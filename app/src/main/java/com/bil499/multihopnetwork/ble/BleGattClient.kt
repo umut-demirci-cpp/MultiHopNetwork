@@ -302,6 +302,26 @@ class BleGattClient(
             ) {
                 super.onServicesDiscovered(gatt, status)
 
+
+                /*
+                 * Servis keşfi sonucunun mevcut GATT bağlantısına
+                 * ait olup olmadığını kontrol ediyoruz.
+                 *
+                 * Eski bağlantıdan gecikmiş bir callback geldiyse
+                 * yeni bağlantının işlemlerini etkilemesine
+                 * izin vermiyoruz.
+                 */
+                if (gatt !== bluetoothGatt) {
+
+                    Log.w(
+                        "MultiHopBLE",
+                        "Ignoring stale GATT service discovery callback"
+                    )
+
+                    return
+                }
+
+
                 // Servis keşfinin başarılı olup olmadığını kontrol et.
                 if (status != BluetoothGatt.GATT_SUCCESS) {
 
@@ -413,6 +433,26 @@ class BleGattClient(
                 mtu: Int,
                 status: Int
             ) {
+
+                /*
+                 * MTU sonucunun mevcut bağlantıya ait
+                 * olduğunu doğruluyoruz.
+                 *
+                 * Eski bağlantının MTU callback'i,
+                 * yeni bağlantının currentMtu değerini
+                 * veya READY durumunu değiştirmemeli.
+                 */
+                if (gatt !== bluetoothGatt) {
+
+                    Log.w(
+                        "MultiHopBLE",
+                        "Ignoring stale GATT MTU callback"
+                    )
+
+                    return
+                }
+
+
                 if (status == BluetoothGatt.GATT_SUCCESS) {
 
                     currentMtu = mtu
