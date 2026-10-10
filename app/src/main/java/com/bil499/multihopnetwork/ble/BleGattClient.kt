@@ -750,18 +750,44 @@ class BleGattClient(
     }
 
     /*
-     * Bekleyen mesajları temizler ve yazma durumunu sıfırlar.
+     * Bekleyen GATT mesajlarını temizler.
      *
-     * Bağlantı kesildiğinde veya yazma başlatılamadığında
-     * eski mesajların yeni bağlantıya taşınmasını önler.
+     * Bağlantı kesildiğinde kuyrukta kalan
+     * eski mesajların yeni bağlantıya
+     * taşınmasını engeller.
      */
     private fun clearWriteQueue() {
 
         synchronized(writeQueueLock) {
+
+            /*
+             * Kuyruk temizlenmeden önce
+             * kaç mesajın beklediğini Logcat'e yazıyoruz.
+             *
+             * Bu sayı, henüz gönderilmeye başlanmamış
+             * mesajları gösterir.
+             */
+            Log.d(
+                "MultiHopBLE",
+                "Clearing GATT write queue: ${writeQueue.size} pending messages"
+            )
+
+            /*
+             * Kuyrukta bekleyen bütün mesajları siliyoruz.
+             */
             writeQueue.clear()
+
+            /*
+             * Devam eden yazma işlemi bilgisini
+             * sıfırlıyoruz.
+             *
+             * Yeni bağlantıda eski yazma durumunun
+             * kullanılmasını engelliyoruz.
+             */
             writeInProgress = false
         }
     }
+
 
 
     /*

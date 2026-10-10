@@ -11,6 +11,7 @@ import com.bil499.multihopnetwork.ble.AndroidBleTransport
 import com.bil499.multihopnetwork.ble.BleGattServer
 import com.bil499.multihopnetwork.ble.BleGattClient
 import android.util.Log
+import com.bil499.multihopnetwork.ble.BleConnectionState
 
 class MainActivity : ComponentActivity() {
 
@@ -236,6 +237,80 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+
+        /*
+         * GATT Write Queue temizleme testi için
+         * oluşturduğumuz geçici buton.
+         *
+         * Amaç:
+         * 1. Bağlantının READY olduğunu kontrol etmek.
+         * 2. Arka arkaya 50 mesaj göndermeyi denemek.
+         * 3. Hemen bağlantıyı kesmek.
+         * 4. Kuyrukta kalan mesajların temizlendiğini
+         *    Logcat üzerinden doğrulamak.
+         */
+        val queueTestButton = Button(this).apply {
+
+            text = "TEST WRITE QUEUE"
+
+            setOnClickListener {
+
+                /*
+                 * GATT bağlantısı henüz hazır değilse
+                 * testi başlatmıyoruz.
+                 */
+                if (bleGattClient.connectionState != BleConnectionState.READY) {
+
+                    Log.w(
+                        "MultiHopBLE",
+                        "QUEUE TEST: GATT connection is not READY"
+                    )
+
+                    return@setOnClickListener
+                }
+
+                Log.d(
+                    "MultiHopBLE",
+                    "QUEUE TEST START: Sending 50 messages"
+                )
+
+                /*
+                 * 50 mesajı arka arkaya gönderme
+                 * kuyruğuna eklemeyi deniyoruz.
+                 *
+                 * Her mesaj ByteArray olarak
+                 * BLE Transport katmanına iletilir.
+                 */
+                repeat(50) { index ->
+
+                    val message = "QueueTest-${index + 1}"
+
+                    bleTransport.sendBytes(
+                        message.toByteArray(Charsets.UTF_8)
+                    )
+                }
+
+                /*
+                 * Mesajları kuyruğa ekledikten hemen sonra
+                 * bağlantıyı kesiyoruz.
+                 *
+                 * Böylece bağlantıyı elle kesmek için
+                 * beklememiz gerekmiyor.
+                 */
+                Log.d(
+                    "MultiHopBLE",
+                    "QUEUE TEST: Disconnecting immediately"
+                )
+
+                bleTransport.disconnect()
+
+                Log.d(
+                    "MultiHopBLE",
+                    "QUEUE TEST: Disconnect requested"
+                )
+            }
+        }
+
         /*
          * Aktif scanning ve advertising işlemlerinin
          * ikisini de durdurur.
@@ -266,6 +341,7 @@ class MainActivity : ComponentActivity() {
         layout.addView(scanButton)
         layout.addView(gattServerButton)
         layout.addView(connectButton)
+        layout.addView(queueTestButton)
         layout.addView(stopButton)
 
         setContentView(layout)
