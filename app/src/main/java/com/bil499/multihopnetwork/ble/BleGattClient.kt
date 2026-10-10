@@ -435,25 +435,37 @@ class BleGattClient(
         sendBytes(data)
     }
 
-
     /*
-     * Mevcut GATT bağlantısını sonlandırır.
-     *
-     * close() Android'in GATT için ayırdığı
-     * kaynakların serbest bırakılmasını sağlar.
-     */
+    * Mevcut GATT bağlantısını kapatır.
+    *
+    * Önce disconnect() çağırıyoruz.
+    * GATT nesnesini hemen close() ile kapatmıyoruz.
+    *
+    * Böylece Android'in bağlantı kesilme
+    * callback'ini göndermesine fırsat tanıyoruz.
+    */
     fun disconnect() {
 
-        if (ActivityCompat.checkSelfPermission(
+        val gatt = bluetoothGatt ?: return
+
+        if (
+            ActivityCompat.checkSelfPermission(
                 context,
                 Manifest.permission.BLUETOOTH_CONNECT
             ) != PackageManager.PERMISSION_GRANTED
         ) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot disconnect: BLUETOOTH_CONNECT permission missing"
+            )
             return
         }
 
-        bluetoothGatt?.disconnect()
-        bluetoothGatt?.close()
-        bluetoothGatt = null
+        Log.d(
+            "MultiHopBLE",
+            "GATT disconnection requested"
+        )
+
+        gatt.disconnect()
     }
 }
