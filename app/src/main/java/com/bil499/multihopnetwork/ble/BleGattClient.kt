@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.app.ActivityCompat
 import java.util.UUID
 import android.bluetooth.BluetoothGattCharacteristic
+import java.util.ArrayDeque
 
 class BleGattClient(
     private val context: Context
@@ -78,6 +79,38 @@ class BleGattClient(
     private val maxWriteSize: Int
         get() = currentMtu - 3
 
+
+    /*
+     * BLE üzerinden gönderilmeyi bekleyen
+     * mesajları sakladığımız kuyruk.
+     *
+     * Mesajlar FIFO mantığıyla gönderilecek:
+     * First In, First Out.
+     *
+     * Yani ilk eklenen mesaj ilk gönderilecek.
+     */
+    private val writeQueue = ArrayDeque<ByteArray>()
+
+    /*
+     * Şu anda bir GATT yazma işleminin
+     * devam edip etmediğini takip eder.
+     *
+     * true:
+     * Bir mesaj gönderiliyor, sonucunu bekliyoruz.
+     *
+     * false:
+     * Yeni bir mesaj göndermeye başlayabiliriz.
+     */
+    private var writeInProgress = false
+
+    /*
+     * GATT callback'leri farklı thread'lerden
+     * çalışabileceği için kuyruk işlemlerini
+     * senkronize etmek amacıyla kullanılır.
+     */
+    private val writeQueueLock = Any()
+
+
     /*
     * Telefonun GATT Server üzerinde sunduğu
     * MultiHop servisinin benzersiz kimliği.
@@ -120,6 +153,8 @@ class BleGattClient(
                  * GATT_SUCCESS değilse bir hata oluşmuştur.
                  */
                 if (status != BluetoothGatt.GATT_SUCCESS) {
+
+                    clearWriteQueue()
 
                     updateState(BleConnectionState.DISCONNECTED)
 
@@ -194,6 +229,8 @@ class BleGattClient(
                 } else if (
                     newState == BluetoothProfile.STATE_DISCONNECTED
                 ) {
+
+                    clearWriteQueue()
 
                     Log.d(
                         "MultiHopBLE",
@@ -372,30 +409,42 @@ class BleGattClient(
                     "Maximum GATT write payload: $maxWriteSize bytes"
                 )
 
-                /*
-                 * MTU işlemi tamamlandı.
-                 * Artık veri gönderimine geçebiliriz.
-                 */
+
                 updateState(BleConnectionState.READY)
 
-                // Önceki Hello testimiz devam ediyor.
-                sendMessage("Hello")
+                /*
+                 * GATT Write Queue testimiz.
+                 *
+                 * Üç mesajı arka arkaya kuyruğa ekliyoruz.
+                 * Kuyruk, önceki yazma tamamlanmadan
+                 * sıradaki yazma işlemini başlatmamalı.
+                 */
+                sendMessage("Queue-1")
+                sendMessage("Queue-2")
+                sendMessage("Queue-3")
+
             }
 
 
+
             /*
-            * Characteristic'e yazma işlemi tamamlandığında
-            * Android tarafından çağrılır.
-            *
-            * Böylece mesajın BLE üzerinden yazılıp
-            * yazılmadığını kontrol edebiliriz.
-            */
+             * Bir GATT yazma işlemi tamamlandığında çalışır.
+             *
+             * Önce mevcut işlemin sonucunu kaydeder,
+             * ardından kuyruktaki sıradaki mesajı başlatır.
+             */
             override fun onCharacteristicWrite(
                 gatt: BluetoothGatt,
                 characteristic: BluetoothGattCharacteristic,
                 status: Int
             ) {
                 super.onCharacteristicWrite(gatt, characteristic, status)
+
+                // Eski bağlantıdan gelen callback'i dikkate alma.
+                if (gatt !== bluetoothGatt) {
+                    Log.w("MultiHopBLE", "Ignoring stale GATT write callback")
+                    return
+                }
 
                 if (status == BluetoothGatt.GATT_SUCCESS) {
 
@@ -411,7 +460,19 @@ class BleGattClient(
                         "GATT message write failed: $status"
                     )
                 }
+
+                /*
+                 * Önceki yazma işlemi tamamlandı.
+                 * Başarısız mesajı şimdilik yeniden denemiyoruz.
+                 */
+                synchronized(writeQueueLock) {
+                    writeInProgress = false
+                }
+
+                // Kuyrukta başka mesaj varsa göndermeye başla.
+                startNextWrite()
             }
+
         }
 
 
@@ -447,6 +508,20 @@ class BleGattClient(
          * GATT bağlantısını kapatıyoruz.
          */
         disconnect()
+
+        /*
+        * Her yeni GATT bağlantısında MTU değerini
+        * varsayılan ATT MTU olan 23 byte'a sıfırla.
+        *
+        * Yeni bağlantının gerçek MTU değeri
+        * onMtuChanged() callback'inde güncellenecek.
+        */
+        currentMtu = 23
+
+        Log.d(
+            "MultiHopBLE",
+            "GATT MTU reset to default: $currentMtu"
+        )
 
         /*
         * GATT bağlantısını başlatmadan önce
@@ -489,75 +564,118 @@ class BleGattClient(
      * BLE katmanı paketin içeriğini yorumlamaz.
      * Yalnızca karşı cihaza taşır.
      */
+
+
+    /*
+     * BLE üzerinden gönderilecek veriyi kuyruğa ekler.
+     *
+     * Artık her mesajı doğrudan GATT'a yazmıyoruz.
+     * Mesajlar sıraya giriyor ve tek tek gönderiliyor.
+     */
     fun sendBytes(data: ByteArray) {
 
-        /*
-         * Servis keşfi tamamlanmadan veri göndermiyoruz.
-        */
+        // Bağlantı hazır değilse mesajı kabul etme.
         if (connectionState != BleConnectionState.READY) {
-
             Log.e(
                 "MultiHopBLE",
                 "Cannot send bytes: GATT connection is not READY"
             )
-
             return
         }
 
-        /*
-        * Henüz paket parçalama desteğimiz yok.
-        * Bu nedenle tek GATT Write kapasitesini
-        * aşan verileri göndermiyoruz.
-        */
-        if (data.size > maxWriteSize) {
+        // Boş mesaj gönderilmesini engelle.
+        if (data.isEmpty()) {
+            Log.e("MultiHopBLE", "Cannot send empty message")
+            return
+        }
 
+        // Tek GATT Write kapasitesini aşan veriyi reddet.
+        if (data.size > maxWriteSize) {
             Log.e(
                 "MultiHopBLE",
-                "Cannot send bytes: ${data.size} bytes exceeds " +
-                        "maximum $maxWriteSize bytes"
+                "Cannot send bytes: ${data.size} exceeds $maxWriteSize"
             )
-
             return
         }
 
-        // Aktif GATT bağlantısını kontrol et.
+        synchronized(writeQueueLock) {
+
+            // Kuyruğun sınırsız büyümesini engelle.
+            if (writeQueue.size >= 100) {
+                Log.e("MultiHopBLE", "GATT write queue is full")
+                return
+            }
+
+            /*
+             * Verinin kopyasını saklıyoruz.
+             * Böylece çağıran taraf ByteArray'i değiştirse
+             * bile kuyruktaki mesaj etkilenmez.
+             */
+            writeQueue.addLast(data.copyOf())
+        }
+
+        Log.d(
+            "MultiHopBLE",
+            "GATT message queued: ${data.size} bytes"
+        )
+
+        // Uygunsa sıradaki yazma işlemini başlat.
+        startNextWrite()
+    }
+
+    /*
+     * Kuyruktan sıradaki mesajı alıp GATT'a gönderir.
+     *
+     * Önceki yazma tamamlanmadıysa yeni yazma başlatmaz.
+     */
+    private fun startNextWrite() {
+
+        val data = synchronized(writeQueueLock) {
+
+            if (writeInProgress || writeQueue.isEmpty()) {
+                return
+            }
+
+            if (connectionState != BleConnectionState.READY) {
+                writeQueue.clear()
+                return
+            }
+
+            writeInProgress = true
+            writeQueue.removeFirst()
+        }
+
         val gatt = bluetoothGatt
 
         if (gatt == null) {
-            Log.e("MultiHopBLE", "Cannot send message: GATT not connected")
+            clearWriteQueue()
+            Log.e("MultiHopBLE", "GATT not connected")
             return
         }
 
-        // Bluetooth bağlantı iznini kontrol et.
         if (ActivityCompat.checkSelfPermission(
                 context,
                 Manifest.permission.BLUETOOTH_CONNECT
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            Log.e("MultiHopBLE", "BLUETOOTH_CONNECT permission missing")
+            clearWriteQueue()
+            Log.e("MultiHopBLE", "Bluetooth permission missing")
             return
         }
 
-        // Telefonun MultiHop servisini bul.
         val service = gatt.getService(SERVICE_UUID)
-
-        if (service == null) {
-            Log.e("MultiHopBLE", "Cannot send message: service not found")
-            return
-        }
-
-        // Mesaj yazacağımız characteristic'i bul.
         val characteristic =
-            service.getCharacteristic(CHARACTERISTIC_UUID)
+            service?.getCharacteristic(CHARACTERISTIC_UUID)
 
         if (characteristic == null) {
-            Log.e("MultiHopBLE", "Cannot send message: characteristic not found")
+            clearWriteQueue()
+            Log.e("MultiHopBLE", "GATT characteristic not found")
             return
         }
 
         /*
-         * Android 13 ve üzerindeki güncel API ile
-         * characteristic'e yazma isteği gönder.
+         * Android sürümüne uygun yöntemle
+         * yazma isteğini başlatıyoruz.
          */
         val result = if (android.os.Build.VERSION.SDK_INT >= 33) {
 
@@ -569,7 +687,6 @@ class BleGattClient(
 
         } else {
 
-            // Android 12 ve altındaki cihazlar için eski yöntem.
             @Suppress("DEPRECATION")
             characteristic.value = data
 
@@ -577,24 +694,45 @@ class BleGattClient(
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
 
             @Suppress("DEPRECATION")
-            gatt.writeCharacteristic(characteristic).let {
-                if (it) {
-                    0 // Yazma isteği başarıyla başlatıldı.
-                } else {
-                    -1 // Yazma isteği başlatılamadı.
-                }
-            }
+            val started = gatt.writeCharacteristic(characteristic)
+
+            if (started) 0 else -1
         }
 
         if (result == 0) {
+
             Log.d(
                 "MultiHopBLE",
                 "GATT byte write requested: ${data.size} bytes"
             )
+
         } else {
-            Log.e("MultiHopBLE", "GATT message write could not start: $result")
+
+            Log.e(
+                "MultiHopBLE",
+                "GATT write could not start: $result"
+            )
+
+            // İşlem başlamadıysa callback gelmeyebilir.
+            // Bu nedenle kuyruğu temizliyoruz.
+            clearWriteQueue()
         }
     }
+
+    /*
+     * Bekleyen mesajları temizler ve yazma durumunu sıfırlar.
+     *
+     * Bağlantı kesildiğinde veya yazma başlatılamadığında
+     * eski mesajların yeni bağlantıya taşınmasını önler.
+     */
+    private fun clearWriteQueue() {
+
+        synchronized(writeQueueLock) {
+            writeQueue.clear()
+            writeInProgress = false
+        }
+    }
+
 
     /*
      * Metin mesajlarını göndermek için yardımcı fonksiyon.
@@ -621,6 +759,9 @@ class BleGattClient(
     * callback'ini göndermesine fırsat tanıyoruz.
     */
     fun disconnect() {
+
+        // Bağlantı kapatılırken bekleyen mesajları temizle.
+        clearWriteQueue()
 
         val gatt = bluetoothGatt ?: return
 
