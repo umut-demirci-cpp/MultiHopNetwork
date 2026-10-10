@@ -341,7 +341,6 @@ class MainActivity : ComponentActivity() {
         layout.addView(scanButton)
         layout.addView(gattServerButton)
         layout.addView(connectButton)
-        layout.addView(queueTestButton)
         layout.addView(stopButton)
 
         setContentView(layout)
