@@ -148,6 +148,38 @@ class BleGattClient(
                     newState
                 )
 
+
+                /*
+                 * Eski GATT bağlantısından gecikmiş bir
+                 * callback gelip gelmediğini kontrol ediyoruz.
+                 *
+                 * Yeni bağlantı başlamışsa eski bağlantının
+                 * callback'i mevcut bağlantının durumunu
+                 * veya mesaj kuyruğunu değiştirmemeli.
+                 */
+                if (gatt !== bluetoothGatt) {
+
+                    Log.w(
+                        "MultiHopBLE",
+                        "Ignoring stale GATT connection callback"
+                    )
+
+                    /*
+                     * Eski bağlantının GATT kaynaklarını
+                     * serbest bırakıyoruz.
+                     */
+                    if (ActivityCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.BLUETOOTH_CONNECT
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        gatt.close()
+                    }
+
+                    return
+                }
+
+
                 /*
                  * status, bağlantı işleminin sonucunu belirtir.
                  * GATT_SUCCESS değilse bir hata oluşmuştur.
