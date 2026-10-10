@@ -64,6 +64,21 @@ class BleGattClient(
     private var bluetoothGatt: BluetoothGatt? = null
 
     /*
+    * Başlangıç ATT MTU değeri 23 byte'tır.
+    *
+    * Normal GATT Write işleminde 3 byte
+    * ATT başlığı için ayrılır.
+    */
+    private var currentMtu = 23
+
+    /*
+     * Tek bir normal GATT Write işleminde
+     * taşıyabileceğimiz en büyük veri miktarı.
+     */
+    private val maxWriteSize: Int
+        get() = currentMtu - 3
+
+    /*
     * Telefonun GATT Server üzerinde sunduğu
     * MultiHop servisinin benzersiz kimliği.
     */
@@ -271,20 +286,102 @@ class BleGattClient(
                     "MultiHop characteristic found"
                 )
 
-                /*
-                * Gerekli servis ve characteristic bulundu.
-                * Artık GATT yazma işlemi başlatabiliriz.
-                */
-                updateState(BleConnectionState.READY)
 
                 /*
-                * Test amacıyla servis keşfi başarılı olduğunda
-                * telefona otomatik olarak Hello mesajı gönderiyoruz.
-                *
-                * İleride bunu kullanıcı arayüzünden göndereceğiz.
-                */
+                 * MTU isteği göndermeden önce
+                 * Bluetooth bağlantı iznini kontrol ediyoruz.
+                 */
+                if (
+                    ActivityCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.BLUETOOTH_CONNECT
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+
+                    /*
+                     * 247 byte ATT MTU talep ediyoruz.
+                     */
+                    val mtuRequested = gatt.requestMtu(247)
+
+                    Log.d(
+                        "MultiHopBLE",
+                        "GATT MTU request started: $mtuRequested"
+                    )
+
+                    if (!mtuRequested) {
+
+                        Log.e(
+                            "MultiHopBLE",
+                            "MTU request could not start, using default MTU"
+                        )
+
+                        currentMtu = 23
+
+                        updateState(BleConnectionState.READY)
+                        sendMessage("Hello")
+                    }
+
+                } else {
+
+                    Log.e(
+                        "MultiHopBLE",
+                        "Cannot request MTU: BLUETOOTH_CONNECT permission missing"
+                    )
+
+                    currentMtu = 23
+
+                    updateState(BleConnectionState.READY)
+                    sendMessage("Hello")
+                }
+            }
+
+
+            /*
+             * MTU görüşmesi tamamlandığında çalışır.
+             */
+            override fun onMtuChanged(
+                gatt: BluetoothGatt,
+                mtu: Int,
+                status: Int
+            ) {
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+
+                    currentMtu = mtu
+
+                    Log.d(
+                        "MultiHopBLE",
+                        "GATT MTU updated: $currentMtu"
+                    )
+
+                } else {
+
+                    /*
+                     * MTU görüşmesi başarısız olursa
+                     * varsayılan 23 byte değerini kullanıyoruz.
+                     */
+                    currentMtu = 23
+
+                    Log.e(
+                        "MultiHopBLE",
+                        "GATT MTU negotiation failed: $status"
+                    )
+                }
+
+                Log.d(
+                    "MultiHopBLE",
+                    "Maximum GATT write payload: $maxWriteSize bytes"
+                )
+
+                /*
+                 * MTU işlemi tamamlandı.
+                 * Artık veri gönderimine geçebiliriz.
+                 */
+                updateState(BleConnectionState.READY)
+
+                // Önceki Hello testimiz devam ediyor.
                 sendMessage("Hello")
             }
+
 
             /*
             * Characteristic'e yazma işlemi tamamlandığında
@@ -393,6 +490,35 @@ class BleGattClient(
      * Yalnızca karşı cihaza taşır.
      */
     fun sendBytes(data: ByteArray) {
+
+        /*
+         * Servis keşfi tamamlanmadan veri göndermiyoruz.
+        */
+        if (connectionState != BleConnectionState.READY) {
+
+            Log.e(
+                "MultiHopBLE",
+                "Cannot send bytes: GATT connection is not READY"
+            )
+
+            return
+        }
+
+        /*
+        * Henüz paket parçalama desteğimiz yok.
+        * Bu nedenle tek GATT Write kapasitesini
+        * aşan verileri göndermiyoruz.
+        */
+        if (data.size > maxWriteSize) {
+
+            Log.e(
+                "MultiHopBLE",
+                "Cannot send bytes: ${data.size} bytes exceeds " +
+                        "maximum $maxWriteSize bytes"
+            )
+
+            return
+        }
 
         // Aktif GATT bağlantısını kontrol et.
         val gatt = bluetoothGatt
