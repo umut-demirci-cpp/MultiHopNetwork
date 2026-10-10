@@ -18,6 +18,66 @@ class BleGattClient(
 ) {
 
     /*
+     * Tek bir BLE cihazına ait GATT bağlantı bilgilerini tutar.
+     *
+     * Çoklu bağlantı desteğinde her cihaz için
+     * ayrı bir PeerConnection nesnesi oluşturacağız.
+     */
+    private class PeerConnection(
+
+        // Bağlandığımız fiziksel BLE cihazı.
+        val device: BluetoothDevice
+
+    ) {
+
+        // Bu cihaza ait GATT bağlantısı.
+        var gatt: BluetoothGatt? = null
+
+        // Bu cihazın bağlantı durumu.
+        var state = BleConnectionState.DISCONNECTED
+
+        // Bu bağlantıya ait MTU değeri.
+        var mtu = 23
+
+        // Yalnızca bu cihaza gönderilecek mesajlar.
+        val writeQueue = ArrayDeque<ByteArray>()
+
+        // Bu cihazda yazma işlemi devam ediyor mu?
+        var writeInProgress = false
+
+        // Bu cihazın kuyruğunu koruyan kilit.
+        val writeLock = Any()
+    }
+
+
+    /*
+     * Birden fazla BLE cihazının bağlantı bilgilerini saklar.
+     *
+     * Key (String):
+     * BLE cihazının adresi.
+     *
+     * Value (PeerConnection):
+     * O cihaza ait GATT bağlantısı, MTU,
+     * bağlantı durumu ve mesaj kuyruğu.
+     *
+     * Örneğin:
+     * connections["AA:BB:CC:DD:EE:FF"] = peer
+     */
+    private val connections = mutableMapOf<String, PeerConnection>()
+
+    /*
+     * GATT callback'leri farklı thread'lerden gelebilir.
+     *
+     * connections haritasına aynı anda erişilmesi
+     * sorun oluşturabileceği için bu kilidi kullanacağız.
+     *
+     * İleride haritaya ekleme, silme ve okuma
+     * işlemlerini synchronized ile koruyacağız.
+     */
+    private val connectionsLock = Any()
+
+
+    /*
     * GATT bağlantı durumu değiştiğinde çalışacak callback.
     *
     * true  = bağlantı kuruldu
@@ -227,6 +287,43 @@ class BleGattClient(
                     )
 
                     updateState(BleConnectionState.CONNECTED)
+
+
+                    /*
+                     * Bağlantısı kurulan cihazın PeerConnection
+                     * kaydını connections haritasında buluyoruz.
+                     *
+                     * GATT nesnelerini referansları üzerinden
+                     * karşılaştırarak doğru cihazı belirliyoruz.
+                     */
+                    synchronized(connectionsLock) {
+
+                        val peer = connections.values.firstOrNull {
+                            it.gatt === gatt
+                        }
+
+                        if (peer != null) {
+
+                            /*
+                             * Yalnızca bu cihazın bağlantı
+                             * durumunu CONNECTED yapıyoruz.
+                             */
+                            peer.state = BleConnectionState.CONNECTED
+
+                            Log.d(
+                                "MultiHopBLE",
+                                "Peer state updated: ${peer.device.address} -> CONNECTED"
+                            )
+
+                        } else {
+
+                            Log.w(
+                                "MultiHopBLE",
+                                "Peer connection not found for connected GATT"
+                            )
+                        }
+                    }
+
 
                     /*
                     * GATT bağlantısının kurulduğunu bildiriyoruz.
@@ -483,6 +580,48 @@ class BleGattClient(
 
 
                 /*
+                 * MTU görüşmesi tamamlanan cihazın
+                 * PeerConnection kaydını buluyoruz.
+                 *
+                 * Her BLE bağlantısının MTU değeri
+                 * birbirinden farklı olabilir.
+                 */
+                synchronized(connectionsLock) {
+
+                    val peer = connections.values.firstOrNull {
+                        it.gatt === gatt
+                    }
+
+                    if (peer != null) {
+
+                        /*
+                         * Bu cihaz için belirlenen MTU değerini
+                         * kendi bağlantı kaydına yazıyoruz.
+                         */
+                        peer.mtu = currentMtu
+
+                        /*
+                         * Servis keşfi ve MTU işlemi tamamlandığı
+                         * için bu bağlantıyı READY yapıyoruz.
+                         */
+                        peer.state = BleConnectionState.READY
+
+                        Log.d(
+                            "MultiHopBLE",
+                            "Peer READY: ${peer.device.address}, MTU: ${peer.mtu}"
+                        )
+
+                    } else {
+
+                        Log.w(
+                            "MultiHopBLE",
+                            "Peer connection not found for MTU update"
+                        )
+                    }
+                }
+
+
+                /*
                  * MTU işlemi tamamlandı.
                  *
                  * BLE bağlantısı artık veri göndermeye hazır.
@@ -618,6 +757,49 @@ class BleGattClient(
             gattCallback,
             BluetoothDevice.TRANSPORT_LE
         )
+
+
+        /*
+         * Yeni oluşturulan GATT bağlantısını
+         * cihazın adresiyle eşleştirerek saklıyoruz.
+         *
+         * Şimdilik uygulama tek GATT Client bağlantısı
+         * kullandığı için eski harita kayıtlarını siliyoruz.
+         *
+         * Çoklu bağlantıya geçtiğimizde bu temizleme
+         * işlemini kaldıracağız.
+         */
+        synchronized(connectionsLock) {
+
+            connections.clear()
+
+            /*
+             * connectGatt() bir GATT nesnesi oluşturduysa
+             * bu cihaz için PeerConnection kaydı oluştur.
+             */
+            bluetoothGatt?.let { newGatt ->
+
+                val peer = PeerConnection(device).apply {
+
+                    // Bu cihaza ait GATT nesnesi.
+                    gatt = newGatt
+
+                    // Bağlantı isteği gönderildi, sonuç bekleniyor.
+                    state = BleConnectionState.CONNECTING
+
+                    // Yeni bağlantının başlangıç MTU değeri.
+                    mtu = 23
+                }
+
+                connections[device.address] = peer
+
+                Log.d(
+                    "MultiHopBLE",
+                    "Peer connection registered: ${device.address}"
+                )
+            }
+        }
+
 
         Log.d(
             "MultiHopBLE",
