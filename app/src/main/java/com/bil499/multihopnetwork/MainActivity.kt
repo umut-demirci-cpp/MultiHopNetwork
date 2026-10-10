@@ -121,6 +121,18 @@ class MainActivity : ComponentActivity() {
         }
 
         /*
+        * BLE bağlantısının ayrıntılı durumlarını
+        * Transport üzerinden takip ediyoruz.
+        */
+        bleTransport.onStateChanged = { state ->
+
+            Log.d(
+                "MultiHopBLE",
+                "MainActivity: BLE state = $state"
+            )
+        }
+
+        /*
          * Scanning sırasında ilk uygun cihaz bulunduğunda
          * yalnızca bir kez GATT bağlantısı başlat.
          */

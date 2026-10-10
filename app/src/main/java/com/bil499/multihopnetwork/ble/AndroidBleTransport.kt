@@ -86,6 +86,12 @@ class AndroidBleTransport(
     * GATT bağlantı durumunu dışarı bildiren callback.
     */
     override var onConnectionChanged: ((Boolean) -> Unit)? = null
+
+    /*
+    * Ayrıntılı BLE bağlantı durumunu
+    * diğer modüllere aktaracak callback.
+    */
+    override var onStateChanged: ((BleConnectionState) -> Unit)? = null
     private val advertiseCallback = object : AdvertiseCallback() {
 
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -467,6 +473,20 @@ class AndroidBleTransport(
             )
 
             onConnectionChanged?.invoke(connected)
+        }
+
+        /*
+        * GATT Client'ın ayrıntılı bağlantı durumunu
+        * Transport katmanına aktarıyoruz.
+        */
+        client.onStateChanged = { state ->
+
+            Log.d(
+                "MultiHopBLE",
+                "Transport state changed: $state"
+            )
+
+            onStateChanged?.invoke(state)
         }
     }
 

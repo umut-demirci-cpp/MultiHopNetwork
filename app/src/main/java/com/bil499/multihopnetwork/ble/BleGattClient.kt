@@ -25,6 +25,38 @@ class BleGattClient(
     var onConnectionChanged: ((Boolean) -> Unit)? = null
 
     /*
+    * BLE bağlantısının ayrıntılı durumunu
+    * diğer modüllere bildirmek için kullanılır.
+    */
+    var onStateChanged: ((BleConnectionState) -> Unit)? = null
+
+    /*
+     * Bağlantının mevcut durumunu saklar.
+     */
+    var connectionState = BleConnectionState.DISCONNECTED
+        private set
+
+    /*
+     * Durumu günceller ve değişiklik olduğunda
+     * dinleyicilere haber verir.
+     */
+    private fun updateState(newState: BleConnectionState) {
+
+        if (connectionState == newState) {
+            return
+        }
+
+        connectionState = newState
+
+        Log.d(
+            "MultiHopBLE",
+            "GATT state changed: $newState"
+        )
+
+        onStateChanged?.invoke(newState)
+    }
+
+    /*
      * GATT Client'ın kurduğu bağlantıyı burada tutuyoruz.
      *
      * Başlangıçta bağlantı olmadığı için null değerindedir.
@@ -74,6 +106,8 @@ class BleGattClient(
                  */
                 if (status != BluetoothGatt.GATT_SUCCESS) {
 
+                    updateState(BleConnectionState.DISCONNECTED)
+
                     /*
                     * Bağlantı sırasında hata oluştuğunu bildiriyoruz.
                     */
@@ -109,6 +143,8 @@ class BleGattClient(
                         "MultiHopBLE",
                         "GATT connected successfully"
                     )
+
+                    updateState(BleConnectionState.CONNECTED)
 
                     /*
                     * GATT bağlantısının kurulduğunu bildiriyoruz.
@@ -148,6 +184,8 @@ class BleGattClient(
                         "MultiHopBLE",
                         "GATT disconnected"
                     )
+
+                    updateState(BleConnectionState.DISCONNECTED)
 
                     /*
                     * GATT bağlantısının kesildiğini bildiriyoruz.
@@ -234,6 +272,12 @@ class BleGattClient(
                 )
 
                 /*
+                * Gerekli servis ve characteristic bulundu.
+                * Artık GATT yazma işlemi başlatabiliriz.
+                */
+                updateState(BleConnectionState.READY)
+
+                /*
                 * Test amacıyla servis keşfi başarılı olduğunda
                 * telefona otomatik olarak Hello mesajı gönderiyoruz.
                 *
@@ -306,6 +350,12 @@ class BleGattClient(
          * GATT bağlantısını kapatıyoruz.
          */
         disconnect()
+
+        /*
+        * GATT bağlantısını başlatmadan önce
+        * durumumuzu CONNECTING yapıyoruz.
+        */
+        updateState(BleConnectionState.CONNECTING)
 
         /*
          * connectGatt() ile hedef BLE cihazına

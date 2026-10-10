@@ -72,4 +72,15 @@ interface BleTransport {
     * false = bağlantı kesildi veya hata oluştu
     */
     var onConnectionChanged: ((Boolean) -> Unit)?
+
+    /*
+    * BLE bağlantısının ayrıntılı durumunu
+    * diğer modüllere bildirir.
+    *
+    * DISCONNECTED
+    * CONNECTING
+    * CONNECTED
+    * READY
+    */
+    var onStateChanged: ((BleConnectionState) -> Unit)?
 }
