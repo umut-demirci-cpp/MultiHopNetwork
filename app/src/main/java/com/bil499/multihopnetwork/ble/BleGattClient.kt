@@ -17,6 +17,14 @@ class BleGattClient(
 ) {
 
     /*
+    * GATT bağlantı durumu değiştiğinde çalışacak callback.
+    *
+    * true  = bağlantı kuruldu
+    * false = bağlantı kesildi veya kurulamadı
+    */
+    var onConnectionChanged: ((Boolean) -> Unit)? = null
+
+    /*
      * GATT Client'ın kurduğu bağlantıyı burada tutuyoruz.
      *
      * Başlangıçta bağlantı olmadığı için null değerindedir.
@@ -66,6 +74,11 @@ class BleGattClient(
                  */
                 if (status != BluetoothGatt.GATT_SUCCESS) {
 
+                    /*
+                    * Bağlantı sırasında hata oluştuğunu bildiriyoruz.
+                    */
+                    onConnectionChanged?.invoke(false)
+
                     Log.e(
                         "MultiHopBLE",
                         "GATT connection error: $status"
@@ -96,6 +109,11 @@ class BleGattClient(
                         "MultiHopBLE",
                         "GATT connected successfully"
                     )
+
+                    /*
+                    * GATT bağlantısının kurulduğunu bildiriyoruz.
+                    */
+                    onConnectionChanged?.invoke(true)
 
                     /*
                      * Telefonla bağlantı kuruldu.
@@ -130,6 +148,11 @@ class BleGattClient(
                         "MultiHopBLE",
                         "GATT disconnected"
                     )
+
+                    /*
+                    * GATT bağlantısının kesildiğini bildiriyoruz.
+                    */
+                    onConnectionChanged?.invoke(false)
 
                     // Bağlantı koptuğunda GATT kaynaklarını güvenli şekilde kapat.
                     if (ActivityCompat.checkSelfPermission(

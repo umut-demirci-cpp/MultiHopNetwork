@@ -81,6 +81,11 @@ class AndroidBleTransport(
     * iletmek için kullanılacak callback.
     */
     override var onBytesReceived: ((ByteArray) -> Unit)? = null
+
+    /*
+    * GATT bağlantı durumunu dışarı bildiren callback.
+    */
+    override var onConnectionChanged: ((Boolean) -> Unit)? = null
     private val advertiseCallback = object : AdvertiseCallback() {
 
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -344,6 +349,82 @@ class AndroidBleTransport(
     }
 
     /*
+    * Transport üzerinden GATT Server'ı başlatır.
+    */
+    override fun startGattServer() {
+
+        val server = gattServer
+
+        if (server == null) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot start GATT Server: Server not attached"
+            )
+            return
+        }
+
+        Log.d(
+            "MultiHopBLE",
+            "Transport starting GATT Server"
+        )
+
+        server.startServer()
+    }
+
+    /*
+     * Transport üzerinden GATT Server'ı durdurur.
+     */
+    override fun stopGattServer() {
+
+        Log.d(
+            "MultiHopBLE",
+            "Transport stopping GATT Server"
+        )
+
+        gattServer?.stopServer()
+    }
+
+    /*
+    * BLE Transport üzerinden GATT bağlantısı başlatır.
+    *
+    * Gerçek bağlantı işlemini mevcut
+    * BleGattClient nesnesine devreder.
+    */
+    override fun connect(device: BluetoothDevice) {
+
+        val client = gattClient
+
+        if (client == null) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot connect: GATT Client not attached"
+            )
+            return
+        }
+
+        Log.d(
+            "MultiHopBLE",
+            "Transport requesting GATT connection"
+        )
+
+        client.connect(device)
+    }
+
+    /*
+     * BLE Transport üzerinden mevcut
+     * GATT Client bağlantısını kapatır.
+     */
+    override fun disconnect() {
+
+        Log.d(
+            "MultiHopBLE",
+            "Transport disconnect requested"
+        )
+
+        gattClient?.disconnect()
+    }
+
+    /*
      * Gelen ham byte verisini GATT Client üzerinden gönderir.
      *
      * BLE Transport katmanı paketin içeriğini yorumlamaz.
@@ -366,6 +447,27 @@ class AndroidBleTransport(
         )
 
         client.sendBytes(data)
+    }
+
+    /*
+    * GATT Client ile Transport katmanını bağlar.
+    *
+    * Client bağlantı durumu değiştiğinde
+    * Transport üzerinden diğer modüllere haber verir.
+    */
+    fun attachGattClient(client: BleGattClient) {
+
+        gattClient = client
+
+        client.onConnectionChanged = { connected ->
+
+            Log.d(
+                "MultiHopBLE",
+                "Transport connection changed: $connected"
+            )
+
+            onConnectionChanged?.invoke(connected)
+        }
     }
 
     /*

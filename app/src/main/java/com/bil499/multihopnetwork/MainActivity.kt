@@ -93,13 +93,32 @@ class MainActivity : ComponentActivity() {
         *
         * Böylece ikinci bir GATT Client oluşturmuyoruz.
         */
-        bleTransport.gattClient = bleGattClient
+        bleTransport.attachGattClient(bleGattClient)
 
         /*
         * Mevcut GATT Server nesnesini
         * AndroidBleTransport katmanına bağlıyoruz.
         */
         bleTransport.attachGattServer(bleGattServer)
+
+        /*
+        * BLE bağlantı durumunu test etmek için
+        * Transport callback'ini dinliyoruz.
+        */
+        bleTransport.onConnectionChanged = { connected ->
+
+            if (connected) {
+                Log.d(
+                    "MultiHopBLE",
+                    "MainActivity: BLE device connected"
+                )
+            } else {
+                Log.d(
+                    "MultiHopBLE",
+                    "MainActivity: BLE device disconnected"
+                )
+            }
+        }
 
         /*
          * Scanning sırasında ilk uygun cihaz bulunduğunda
@@ -120,7 +139,7 @@ class MainActivity : ComponentActivity() {
                 bleTransport.stopScanning()
 
                 // Bulunan cihaza GATT bağlantısı başlat.
-                bleGattClient.connect(device)
+                bleTransport.connect(device)
             }
         }
 
@@ -183,7 +202,7 @@ class MainActivity : ComponentActivity() {
             text = "START GATT SERVER"
 
             setOnClickListener {
-                bleGattServer.startServer()
+                bleTransport.startGattServer()
             }
         }
 
@@ -219,8 +238,8 @@ class MainActivity : ComponentActivity() {
                 bleTransport.stopAdvertising()
 
                 // GATT bağlantısını ve Server'ı kapat.
-                bleGattClient.disconnect()
-                bleGattServer.stopServer()
+                bleTransport.disconnect()
+                bleTransport.stopGattServer()
 
                 // Yeni bağlantı denemesine izin ver.
                 connectionRequested = false
@@ -289,7 +308,7 @@ class MainActivity : ComponentActivity() {
         bleTransport.stopScanning()
         bleTransport.stopAdvertising()
 
-        bleGattClient.disconnect()
-        bleGattServer.stopServer()
+        bleTransport.disconnect()
+        bleTransport.stopGattServer()
     }
 }
