@@ -241,6 +241,39 @@ class BleGattServer(
 
 
         /*
+         * GATT Server yeniden başlatılmadan önce
+         * eski bir Server nesnesi kalıp kalmadığını
+         * kontrol ediyoruz.
+         *
+         * Bluetooth kapatılıp açıldığında eski
+         * GATT Server referansı geçersiz hale
+         * gelmiş olabilir.
+         *
+         * Yeni Server oluşturmadan önce eski
+         * nesnenin kaynaklarını serbest bırakıyoruz.
+         */
+        if (gattServer != null) {
+
+            Log.d(
+                "MultiHopBLE",
+                "Closing previous GATT Server before restart"
+            )
+
+            try {
+                gattServer?.close()
+            } catch (e: Exception) {
+                Log.w(
+                    "MultiHopBLE",
+                    "Previous GATT Server close failed",
+                    e
+                )
+            } finally {
+                gattServer = null
+            }
+        }
+
+
+        /*
          * Android üzerinde GATT Server açılır.
          *
          * Server üzerinde gerçekleşen olaylar

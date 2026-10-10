@@ -229,6 +229,41 @@ class AndroidBleTransport(
             .addServiceUuid(ParcelUuid(SERVICE_UUID))
             .build()
 
+
+        /*
+         * Yeni Advertising başlatmadan önce,
+         * aynı callback ile başlatılmış eski bir
+         * Advertising oturumu varsa durdurmayı deniyoruz.
+         *
+         * İlk kez Advertising başlatılıyorsa
+         * bu işlem mevcut bir oturum olmadığı için
+         * herhangi bir yayını durdurmaz.
+         *
+         * Bluetooth kapatılıp açıldıktan sonra
+         * yeniden başlatma işlemini daha güvenli
+         * hale getirmek için bu adımı ekliyoruz.
+         */
+        try {
+
+            advertiser.stopAdvertising(advertiseCallback)
+
+            Log.d(
+                "MultiHopBLE",
+                "Previous BLE advertising stop requested before restart"
+            )
+
+        } catch (e: IllegalStateException) {
+
+            Log.w(
+                "MultiHopBLE",
+                "Previous BLE advertising could not be stopped",
+                e
+            )
+
+            return
+        }
+
+
         advertiser.startAdvertising(
             settings,
             data,
