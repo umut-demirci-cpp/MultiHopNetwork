@@ -410,18 +410,16 @@ class BleGattClient(
                 )
 
 
-                updateState(BleConnectionState.READY)
-
                 /*
-                 * GATT Write Queue testimiz.
+                 * MTU işlemi tamamlandı.
                  *
-                 * Üç mesajı arka arkaya kuyruğa ekliyoruz.
-                 * Kuyruk, önceki yazma tamamlanmadan
-                 * sıradaki yazma işlemini başlatmamalı.
+                 * BLE bağlantısı artık veri göndermeye hazır.
+                 * Burada otomatik test mesajı göndermiyoruz.
+                 *
+                 * Diğer modüller ihtiyaç duyduklarında
+                 * sendBytes() üzerinden veri gönderebilecek.
                  */
-                sendMessage("Queue-1")
-                sendMessage("Queue-2")
-                sendMessage("Queue-3")
+                updateState(BleConnectionState.READY)
 
             }
 
