@@ -113,6 +113,135 @@ class BleGattClient(
         }
     }
 
+    /*
+     * Verilen GATT bağlantısına ait
+     * PeerConnection nesnesini bulur.
+     *
+     * İleride mesaj gönderirken doğru cihazın
+     * MTU değerini ve mesaj kuyruğunu
+     * kullanmak için bu fonksiyondan
+     * yararlanacağız.
+     */
+    private fun findPeerConnection(
+        gatt: BluetoothGatt
+    ): PeerConnection? {
+
+        /*
+         * connections haritası farklı thread'lerden
+         * kullanılabildiği için erişimi kilitliyoruz.
+         */
+        synchronized(connectionsLock) {
+
+            /*
+             * GATT nesnesi eşleşen cihazı bul.
+             *
+             * === referans karşılaştırması yapar.
+             * Yani aynı GATT nesnesi olup
+             * olmadığını kontrol eder.
+             */
+            return connections.values.firstOrNull { peer ->
+                peer.gatt === gatt
+            }
+        }
+    }
+
+
+    /*
+     * Gelen GATT callback'inin geçerli bir bağlantıya
+     * ait olup olmadığını kontrol eder.
+     *
+     * Çoklu bağlantıda yalnızca son kullanılan
+     * bluetoothGatt nesnesine bakmak yeterli değildir.
+     *
+     * connections haritasında kayıtlı olan diğer
+     * cihazların callback'leri de kabul edilmelidir.
+     */
+    private fun isKnownGatt(gatt: BluetoothGatt): Boolean {
+
+        /*
+         * GATT nesnesi kayıtlı cihazlardan birine
+         * aitse geçerli bir bağlantıdır.
+         */
+        if (findPeerConnection(gatt) != null) {
+            return true
+        }
+
+        /*
+         * connectGatt() çağrısı sırasında bağlantı
+         * kaydı henüz oluşturulmamış olabilir.
+         *
+         * Mevcut tek bağlantılı davranışı korumak
+         * için bluetoothGatt kontrolünü de tutuyoruz.
+         */
+        return gatt === bluetoothGatt
+    }
+
+
+    /*
+     * Bir BLE cihazının bağlantısı koptuğunda
+     * yalnızca o cihazın bilgilerini temizler.
+     *
+     * Diğer cihazların bağlantılarını ve
+     * mesaj kuyruklarını korur.
+     */
+    private fun handleDisconnectedPeer(gatt: BluetoothGatt) {
+
+        /*
+         * Bağlantısı kopan cihazın kaydını bul.
+         */
+        val peer = findPeerConnection(gatt)
+
+        if (peer != null) {
+
+            // Yalnızca bu cihazın mesaj kuyruğunu temizle.
+            clearWriteQueue(peer)
+        }
+
+        // Bağlantısı kopan cihazı haritadan kaldır.
+        removePeerConnection(gatt)
+
+        /*
+         * Kalan cihazların durumlarına bakarak
+         * genel BLE bağlantı durumunu belirle.
+         *
+         * En az bir READY cihaz varsa sistem
+         * hâlâ veri göndermeye hazırdır.
+         */
+        val overallState = synchronized(connectionsLock) {
+
+            when {
+
+                connections.values.any {
+                    it.state == BleConnectionState.READY
+                } -> BleConnectionState.READY
+
+                connections.values.any {
+                    it.state == BleConnectionState.CONNECTED
+                } -> BleConnectionState.CONNECTED
+
+                connections.values.any {
+                    it.state == BleConnectionState.CONNECTING
+                } -> BleConnectionState.CONNECTING
+
+                else -> BleConnectionState.DISCONNECTED
+            }
+        }
+
+        // Kalan bağlantılara göre genel durumu güncelle.
+        updateState(overallState)
+
+        /*
+         * En az bir cihaz bağlıysa true bildir.
+         * Yalnızca bağlantı kurulmaya çalışılıyorsa
+         * henüz bağlı kabul etmiyoruz.
+         */
+        val hasConnectedPeer =
+            overallState == BleConnectionState.READY ||
+                    overallState == BleConnectionState.CONNECTED
+
+        onConnectionChanged?.invoke(hasConnectedPeer)
+    }
+
 
     /*
     * GATT bağlantı durumu değiştiğinde çalışacak callback.
@@ -176,38 +305,6 @@ class BleGattClient(
     private val maxWriteSize: Int
         get() = currentMtu - 3
 
-
-    /*
-     * BLE üzerinden gönderilmeyi bekleyen
-     * mesajları sakladığımız kuyruk.
-     *
-     * Mesajlar FIFO mantığıyla gönderilecek:
-     * First In, First Out.
-     *
-     * Yani ilk eklenen mesaj ilk gönderilecek.
-     */
-    private val writeQueue = ArrayDeque<ByteArray>()
-
-    /*
-     * Şu anda bir GATT yazma işleminin
-     * devam edip etmediğini takip eder.
-     *
-     * true:
-     * Bir mesaj gönderiliyor, sonucunu bekliyoruz.
-     *
-     * false:
-     * Yeni bir mesaj göndermeye başlayabiliriz.
-     */
-    private var writeInProgress = false
-
-    /*
-     * GATT callback'leri farklı thread'lerden
-     * çalışabileceği için kuyruk işlemlerini
-     * senkronize etmek amacıyla kullanılır.
-     */
-    private val writeQueueLock = Any()
-
-
     /*
     * Telefonun GATT Server üzerinde sunduğu
     * MultiHop servisinin benzersiz kimliği.
@@ -254,7 +351,7 @@ class BleGattClient(
                  * callback'i mevcut bağlantının durumunu
                  * veya mesaj kuyruğunu değiştirmemeli.
                  */
-                if (gatt !== bluetoothGatt) {
+                if (!isKnownGatt(gatt)) {
 
                     Log.w(
                         "MultiHopBLE",
@@ -283,17 +380,8 @@ class BleGattClient(
                  */
                 if (status != BluetoothGatt.GATT_SUCCESS) {
 
-                    clearWriteQueue()
-
-                    // Hata veren bağlantının cihaz kaydını kaldır.
-                    removePeerConnection(gatt)
-
-                    updateState(BleConnectionState.DISCONNECTED)
-
-                    /*
-                    * Bağlantı sırasında hata oluştuğunu bildiriyoruz.
-                    */
-                    onConnectionChanged?.invoke(false)
+                    // Hata veren cihazı temizle, diğer bağlantıları koru.
+                    handleDisconnectedPeer(gatt)
 
                     Log.e(
                         "MultiHopBLE",
@@ -398,23 +486,13 @@ class BleGattClient(
                 } else if (
                     newState == BluetoothProfile.STATE_DISCONNECTED
                 ) {
-
-                    clearWriteQueue()
-
-                    // Bağlantısı kesilen cihazın kaydını kaldır.
-                    removePeerConnection(gatt)
+                    // Yalnızca bağlantısı kopan cihazı temizle.
+                    handleDisconnectedPeer(gatt)
 
                     Log.d(
                         "MultiHopBLE",
                         "GATT disconnected"
                     )
-
-                    updateState(BleConnectionState.DISCONNECTED)
-
-                    /*
-                    * GATT bağlantısının kesildiğini bildiriyoruz.
-                    */
-                    onConnectionChanged?.invoke(false)
 
                     // Bağlantı koptuğunda GATT kaynaklarını güvenli şekilde kapat.
                     if (ActivityCompat.checkSelfPermission(
@@ -451,7 +529,7 @@ class BleGattClient(
                  * yeni bağlantının işlemlerini etkilemesine
                  * izin vermiyoruz.
                  */
-                if (gatt !== bluetoothGatt) {
+                if (!isKnownGatt(gatt)) {
 
                     Log.w(
                         "MultiHopBLE",
@@ -582,7 +660,7 @@ class BleGattClient(
                  * yeni bağlantının currentMtu değerini
                  * veya READY durumunu değiştirmemeli.
                  */
-                if (gatt !== bluetoothGatt) {
+                if (!isKnownGatt(gatt)) {
 
                     Log.w(
                         "MultiHopBLE",
@@ -674,7 +752,6 @@ class BleGattClient(
                  * sendBytes() üzerinden veri gönderebilecek.
                  */
                 updateState(BleConnectionState.READY)
-
             }
 
 
@@ -693,7 +770,7 @@ class BleGattClient(
                 super.onCharacteristicWrite(gatt, characteristic, status)
 
                 // Eski bağlantıdan gelen callback'i dikkate alma.
-                if (gatt !== bluetoothGatt) {
+                if (!isKnownGatt(gatt)) {
                     Log.w("MultiHopBLE", "Ignoring stale GATT write callback")
                     return
                 }
@@ -714,15 +791,32 @@ class BleGattClient(
                 }
 
                 /*
-                 * Önceki yazma işlemi tamamlandı.
-                 * Başarısız mesajı şimdilik yeniden denemiyoruz.
+                 * Yazma işlemi tamamlanan GATT bağlantısının
+                 * hangi cihaza ait olduğunu buluyoruz.
                  */
-                synchronized(writeQueueLock) {
-                    writeInProgress = false
+                val peer = findPeerConnection(gatt)
+
+                if (peer == null) {
+
+                    Log.w(
+                        "MultiHopBLE",
+                        "Peer not found for completed GATT write"
+                    )
+
+                    return
                 }
 
-                // Kuyrukta başka mesaj varsa göndermeye başla.
-                startNextWrite()
+                /*
+                 * Yalnızca bu cihazın yazma durumunu sıfırla.
+                 * Diğer cihazların kuyruklarına dokunma.
+                 */
+                synchronized(peer.writeLock) {
+                    peer.writeInProgress = false
+                }
+
+                // Bu cihazın kuyruğundaki sonraki mesajı gönder.
+                startNextWrite(peer)
+
             }
 
         }
@@ -755,11 +849,29 @@ class BleGattClient(
             return
         }
 
+
         /*
-         * Yeni bağlantı kurmadan önce varsa eski
-         * GATT bağlantısını kapatıyoruz.
+         * Aynı BLE cihazına zaten bağlantı kurulmuşsa
+         * veya bağlantı kurulmaya çalışılıyorsa
+         * ikinci kez GATT bağlantısı başlatmıyoruz.
+         *
+         * Böylece aynı cihaz için birden fazla
+         * gereksiz GATT nesnesi oluşmasını önlüyoruz.
          */
-        disconnect()
+        val alreadyRegistered = synchronized(connectionsLock) {
+            connections.containsKey(device.address)
+        }
+
+        if (alreadyRegistered) {
+
+            Log.d(
+                "MultiHopBLE",
+                "Peer already registered, skipping duplicate connection: ${device.address}"
+            )
+
+            return
+        }
+
 
         /*
         * Her yeni GATT bağlantısında MTU değerini
@@ -814,8 +926,6 @@ class BleGattClient(
          */
         synchronized(connectionsLock) {
 
-            connections.clear()
-
             /*
              * connectGatt() bir GATT nesnesi oluşturduysa
              * bu cihaz için PeerConnection kaydı oluştur.
@@ -862,89 +972,225 @@ class BleGattClient(
 
 
     /*
-     * BLE üzerinden gönderilecek veriyi kuyruğa ekler.
+     * Mevcut tek bağlantılı kullanım için
+     * geriye dönük uyumluluğu korur.
      *
-     * Artık her mesajı doğrudan GATT'a yazmıyoruz.
-     * Mesajlar sıraya giriyor ve tek tek gönderiliyor.
+     * Hedef cihaz belirtilmezse son kullanılan
+     * GATT bağlantısına mesaj gönderilir.
      */
     fun sendBytes(data: ByteArray) {
 
-        // Bağlantı hazır değilse mesajı kabul etme.
-        if (connectionState != BleConnectionState.READY) {
+        val gatt = bluetoothGatt
+
+        if (gatt == null) {
             Log.e(
                 "MultiHopBLE",
-                "Cannot send bytes: GATT connection is not READY"
+                "Cannot send bytes: No active GATT connection"
             )
             return
         }
 
-        // Boş mesaj gönderilmesini engelle.
+        // Son kullanılan GATT bağlantısının cihazını bul.
+        val peer = findPeerConnection(gatt)
+
+        if (peer == null) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot send bytes: Peer connection not found"
+            )
+            return
+        }
+
+        // Mesajı bu cihazın kuyruğuna yönlendir.
+        sendBytesTo(peer.device.address, data)
+    }
+
+
+    /*
+     * Belirtilen BLE cihazına ham ByteArray gönderir.
+     *
+     * deviceAddress:
+     * Mesajın gönderileceği BLE cihazının adresi.
+     *
+     * data:
+     * Gönderilecek ham veri.
+     *
+     * Bu fonksiyon paketin içeriğini yorumlamaz.
+     * Yalnızca doğru cihazın GATT kuyruğuna ekler.
+     */
+    fun sendBytesTo(
+        deviceAddress: String,
+        data: ByteArray
+    ) {
+
+        // Boş veri gönderilmesini engelle.
         if (data.isEmpty()) {
-            Log.e("MultiHopBLE", "Cannot send empty message")
-            return
-        }
-
-        // Tek GATT Write kapasitesini aşan veriyi reddet.
-        if (data.size > maxWriteSize) {
             Log.e(
                 "MultiHopBLE",
-                "Cannot send bytes: ${data.size} exceeds $maxWriteSize"
+                "Cannot send empty message"
             )
             return
         }
 
-        synchronized(writeQueueLock) {
+        /*
+         * Hedef cihazın PeerConnection kaydını bul.
+         *
+         * Her cihaz connections haritasında
+         * kendi Bluetooth adresiyle saklanıyor.
+         */
+        val peer = synchronized(connectionsLock) {
+            connections[deviceAddress]
+        }
+
+        if (peer == null) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot send bytes: Unknown peer $deviceAddress"
+            )
+            return
+        }
+
+        /*
+         * Hedef cihaz hâlâ kayıtlı mı?
+         * Bağlantısı veri göndermeye hazır mı?
+         *
+         * MTU değerini de aynı kilit altında okuyoruz.
+         */
+        val peerMtu = synchronized(connectionsLock) {
+
+            if (
+                connections[deviceAddress] === peer &&
+                peer.state == BleConnectionState.READY
+            ) {
+                peer.mtu
+            } else {
+                null
+            }
+        }
+
+        if (peerMtu == null) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot send bytes: Peer $deviceAddress is not READY"
+            )
+            return
+        }
+
+        /*
+         * GATT Write için kullanılabilecek
+         * maksimum veri boyutunu hesapla.
+         *
+         * 3 byte ATT başlığına ayrılır.
+         */
+        val maxPayload = peerMtu - 3
+
+        if (data.size > maxPayload) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot send bytes: ${data.size} exceeds peer limit $maxPayload"
+            )
+            return
+        }
+
+        /*
+         * Mesajı yalnızca hedef cihazın
+         * kendi FIFO kuyruğuna ekle.
+         */
+        synchronized(peer.writeLock) {
 
             // Kuyruğun sınırsız büyümesini engelle.
-            if (writeQueue.size >= 100) {
-                Log.e("MultiHopBLE", "GATT write queue is full")
+            if (peer.writeQueue.size >= 100) {
+                Log.e(
+                    "MultiHopBLE",
+                    "GATT peer write queue is full: $deviceAddress"
+                )
                 return
             }
 
-            /*
-             * Verinin kopyasını saklıyoruz.
-             * Böylece çağıran taraf ByteArray'i değiştirse
-             * bile kuyruktaki mesaj etkilenmez.
-             */
-            writeQueue.addLast(data.copyOf())
+            // Gönderilecek verinin kopyasını sakla.
+            peer.writeQueue.addLast(data.copyOf())
         }
 
         Log.d(
             "MultiHopBLE",
-            "GATT message queued: ${data.size} bytes"
+            "GATT message queued for $deviceAddress: ${data.size} bytes"
         )
 
-        // Uygunsa sıradaki yazma işlemini başlat.
-        startNextWrite()
+        /*
+         * Yalnızca hedef cihazın
+         * sıradaki GATT Write işlemini başlat.
+         */
+        startNextWrite(peer)
     }
+
 
     /*
      * Kuyruktan sıradaki mesajı alıp GATT'a gönderir.
      *
      * Önceki yazma tamamlanmadıysa yeni yazma başlatmaz.
      */
-    private fun startNextWrite() {
 
-        val data = synchronized(writeQueueLock) {
 
-            if (writeInProgress || writeQueue.isEmpty()) {
-                return
-            }
+    /*
+     * Belirtilen BLE cihazının kuyruğundan
+     * sıradaki mesajı GATT üzerinden gönderir.
+     *
+     * Her PeerConnection kendi kuyruğunu
+     * ve writeInProgress bilgisini kullanır.
+     */
+    private fun startNextWrite(peer: PeerConnection) {
 
-            if (connectionState != BleConnectionState.READY) {
-                writeQueue.clear()
-                return
-            }
+        /*
+         * Bu cihaz hâlâ kayıtlı mı ve
+         * veri göndermeye hazır mı?
+         */
+        val isPeerReady = synchronized(connectionsLock) {
 
-            writeInProgress = true
-            writeQueue.removeFirst()
+            connections[peer.device.address] === peer &&
+                    peer.state == BleConnectionState.READY
         }
 
-        val gatt = bluetoothGatt
+
+        val data = synchronized(peer.writeLock) {
+
+            // Yazma devam ediyorsa veya kuyruk boşsa bekle.
+            if (peer.writeInProgress || peer.writeQueue.isEmpty()) {
+                return
+            }
+
+            /*
+             * Şimdilik tek bağlantılı mevcut READY kontrolünü
+             * koruyoruz. Çoklu bağlantı etkinleştirildiğinde
+             * bu kontrol cihaz bazlı olacak.
+             */
+            if (!isPeerReady) {
+                peer.writeQueue.clear()
+                return
+            }
+
+            // Bu cihazda bir yazma işlemi başlıyor.
+            peer.writeInProgress = true
+
+            // FIFO: Kuyruğa ilk eklenen mesajı al.
+            peer.writeQueue.removeFirst()
+        }
+
+        // Mesajın gönderileceği cihazın GATT bağlantısı.
+        val gatt = peer.gatt
 
         if (gatt == null) {
-            clearWriteQueue()
-            Log.e("MultiHopBLE", "GATT not connected")
+            clearWriteQueue(peer)
+            Log.e("MultiHopBLE", "Peer GATT connection missing")
+            return
+        }
+
+        /*
+         * Bu bağlantı hâlâ connections haritasında mı?
+         * Silinmiş eski bir bağlantıya veri göndermiyoruz.
+         */
+        if (findPeerConnection(gatt) !== peer) {
+            clearWriteQueue(peer)
+            Log.w("MultiHopBLE", "Cannot write to removed peer")
             return
         }
 
@@ -953,24 +1199,24 @@ class BleGattClient(
                 Manifest.permission.BLUETOOTH_CONNECT
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            clearWriteQueue()
+            clearWriteQueue(peer)
             Log.e("MultiHopBLE", "Bluetooth permission missing")
             return
         }
 
-        val service = gatt.getService(SERVICE_UUID)
-        val characteristic =
-            service?.getCharacteristic(CHARACTERISTIC_UUID)
+        val characteristic = gatt
+            .getService(SERVICE_UUID)
+            ?.getCharacteristic(CHARACTERISTIC_UUID)
 
         if (characteristic == null) {
-            clearWriteQueue()
+            clearWriteQueue(peer)
             Log.e("MultiHopBLE", "GATT characteristic not found")
             return
         }
 
         /*
-         * Android sürümüne uygun yöntemle
-         * yazma isteğini başlatıyoruz.
+         * Android sürümüne uygun GATT Write
+         * işlemini başlatıyoruz.
          */
         val result = if (android.os.Build.VERSION.SDK_INT >= 33) {
 
@@ -998,21 +1244,21 @@ class BleGattClient(
 
             Log.d(
                 "MultiHopBLE",
-                "GATT byte write requested: ${data.size} bytes"
+                "GATT peer write requested: ${peer.device.address}, ${data.size} bytes"
             )
 
         } else {
 
             Log.e(
                 "MultiHopBLE",
-                "GATT write could not start: $result"
+                "GATT peer write could not start: $result"
             )
 
-            // İşlem başlamadıysa callback gelmeyebilir.
-            // Bu nedenle kuyruğu temizliyoruz.
-            clearWriteQueue()
+            // Başlatılamayan işlem için callback gelmeyebilir.
+            clearWriteQueue(peer)
         }
     }
+
 
     /*
      * Bekleyen GATT mesajlarını temizler.
@@ -1021,38 +1267,41 @@ class BleGattClient(
      * eski mesajların yeni bağlantıya
      * taşınmasını engeller.
      */
-    private fun clearWriteQueue() {
 
-        synchronized(writeQueueLock) {
 
-            /*
-             * Kuyruk temizlenmeden önce
-             * kaç mesajın beklediğini Logcat'e yazıyoruz.
-             *
-             * Bu sayı, henüz gönderilmeye başlanmamış
-             * mesajları gösterir.
-             */
+    /*
+     * Yalnızca belirtilen cihazın mesaj kuyruğunu temizler.
+     *
+     * Bir cihazın bağlantısı kesildiğinde diğer
+     * cihazların kuyrukları etkilenmemelidir.
+     */
+    private fun clearWriteQueue(peer: PeerConnection) {
+
+        synchronized(peer.writeLock) {
+
             Log.d(
                 "MultiHopBLE",
-                "Clearing GATT write queue: ${writeQueue.size} pending messages"
+                "Clearing peer write queue: ${peer.device.address}, ${peer.writeQueue.size} pending messages"
             )
 
-            /*
-             * Kuyrukta bekleyen bütün mesajları siliyoruz.
-             */
-            writeQueue.clear()
-
-            /*
-             * Devam eden yazma işlemi bilgisini
-             * sıfırlıyoruz.
-             *
-             * Yeni bağlantıda eski yazma durumunun
-             * kullanılmasını engelliyoruz.
-             */
-            writeInProgress = false
+            peer.writeQueue.clear()
+            peer.writeInProgress = false
         }
     }
 
+    /*
+     * Mevcut tek bağlantılı kodla uyumluluğu korur.
+     *
+     * disconnect() ve bağlantı callback'leri
+     * şimdilik bu fonksiyonu kullanmaya devam eder.
+     */
+    private fun clearWriteQueue() {
+
+        val gatt = bluetoothGatt ?: return
+        val peer = findPeerConnection(gatt) ?: return
+
+        clearWriteQueue(peer)
+    }
 
 
     /*
@@ -1070,40 +1319,91 @@ class BleGattClient(
         sendBytes(data)
     }
 
+
     /*
-    * Mevcut GATT bağlantısını kapatır.
-    *
-    * Önce disconnect() çağırıyoruz.
-    * GATT nesnesini hemen close() ile kapatmıyoruz.
-    *
-    * Böylece Android'in bağlantı kesilme
-    * callback'ini göndermesine fırsat tanıyoruz.
-    */
+     * Aktif bütün GATT Client bağlantılarını kapatır.
+     *
+     * Çoklu bağlantıda artık yalnızca bluetoothGatt
+     * değişkenindeki son cihazı kapatmak yeterli değil.
+     *
+     * connections haritasındaki bütün cihazların
+     * bağlantılarını ayrı ayrı kapatıyoruz.
+     */
     fun disconnect() {
 
-        // Bağlantı kapatılırken bekleyen mesajları temizle.
-        clearWriteQueue()
-
-        val gatt = bluetoothGatt ?: return
-
-        if (
-            ActivityCompat.checkSelfPermission(
+        /*
+         * Bluetooth bağlantı iznini kontrol et.
+         */
+        if (ActivityCompat.checkSelfPermission(
                 context,
                 Manifest.permission.BLUETOOTH_CONNECT
             ) != PackageManager.PERMISSION_GRANTED
         ) {
+
             Log.e(
                 "MultiHopBLE",
                 "Cannot disconnect: BLUETOOTH_CONNECT permission missing"
             )
+
             return
         }
 
-        Log.d(
-            "MultiHopBLE",
-            "GATT disconnection requested"
-        )
+        /*
+         * Bağlı veya bağlanmakta olan cihazların
+         * listesinin bir kopyasını alıyoruz.
+         *
+         * Callback'ler connections haritasını
+         * değiştirebileceği için doğrudan harita
+         * üzerinde dolaşmıyoruz.
+         *
+         * Aynı zamanda yeni mesaj gönderilmesini
+         * engellemek için durumlarını DISCONNECTED yapıyoruz.
+         */
+        val peers = synchronized(connectionsLock) {
 
-        gatt.disconnect()
+            connections.values.toList().also { peerList ->
+
+                peerList.forEach { peer ->
+                    peer.state = BleConnectionState.DISCONNECTED
+                }
+            }
+        }
+
+        /*
+         * Kapatılacak bağlantı yoksa işlem yapma.
+         */
+        if (peers.isEmpty()) {
+
+            Log.d(
+                "MultiHopBLE",
+                "No active GATT connections to disconnect"
+            )
+
+            return
+        }
+
+        /*
+         * Her cihazın kuyruğunu temizle ve
+         * GATT bağlantısını kapatmayı iste.
+         */
+        peers.forEach { peer ->
+
+            // Yalnızca bu cihazın mesaj kuyruğunu temizle.
+            clearWriteQueue(peer)
+
+            val gatt = peer.gatt
+
+            if (gatt != null) {
+
+                Log.d(
+                    "MultiHopBLE",
+                    "GATT disconnection requested for ${peer.device.address}"
+                )
+
+                // Android bağlantıyı asenkron olarak kapatır.
+                gatt.disconnect()
+            }
+        }
     }
+
 }

@@ -490,6 +490,42 @@ class AndroidBleTransport(
         client.sendBytes(data)
     }
 
+
+    /*
+     * BLE üzerinden belirli bir cihaza ham veri gönderir.
+     *
+     * deviceAddress:
+     * Mesajın gönderileceği BLE cihazının adresi.
+     *
+     * data:
+     * Gönderilecek ByteArray verisi.
+     *
+     * Gerçek GATT yazma işlemini BleGattClient yapar.
+     */
+    fun sendBytesTo(
+        deviceAddress: String,
+        data: ByteArray
+    ) {
+
+        val client = gattClient
+
+        if (client == null) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot send to peer: GATT Client not attached"
+            )
+            return
+        }
+
+        Log.d(
+            "MultiHopBLE",
+            "Transport sending ${data.size} bytes to $deviceAddress"
+        )
+
+        client.sendBytesTo(deviceAddress, data)
+    }
+
+
     /*
     * GATT Client ile Transport katmanını bağlar.
     *

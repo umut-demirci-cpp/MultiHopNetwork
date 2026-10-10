@@ -36,11 +36,26 @@ class MainActivity : ComponentActivity() {
     */
     private lateinit var bleGattClient: BleGattClient
 
+
     /*
-     * Aynı cihaza tekrar tekrar bağlantı isteği
-     * göndermemek için kullanılan kontrol değişkeni.
+     * CONNECT butonuyla başlatılan bağlantı taraması
+     * devam ediyor mu?
+     *
+     * BLE tarama callback'i farklı bir thread'den
+     * gelebileceği için Volatile kullanıyoruz.
      */
+    @Volatile
     private var connectionRequested = false
+
+    /*
+     * Bu tarama oturumunda bağlantı isteği
+     * gönderdiğimiz cihazların adresleri.
+     *
+     * Aynı cihaz tekrar tekrar keşfedilse bile
+     * yalnızca bir bağlantı isteği gönderilecek.
+     */
+    private val connectionAttemptedAddresses =
+        mutableSetOf<String>()
 
 
     /*
@@ -133,28 +148,49 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+
         /*
-         * Scanning sırasında ilk uygun cihaz bulunduğunda
-         * yalnızca bir kez GATT bağlantısı başlat.
+         * BLE taramasında uygun bir cihaz bulunduğunda çalışır.
+         *
+         * Artık ilk cihazdan sonra taramayı durdurmuyoruz.
+         * Böylece başka BLE cihazları da bulunabilir.
          */
         bleTransport.onDeviceFound = { device ->
 
             if (connectionRequested) {
 
-                connectionRequested = false
+                /*
+                 * Bu cihaz için daha önce bağlantı isteği
+                 * gönderip göndermediğimizi kontrol et.
+                 *
+                 * Set'e ekleme başarılıysa bu cihaz
+                 * ilk kez görülmüş demektir.
+                 */
+                val shouldConnect = synchronized(
+                    connectionAttemptedAddresses
+                ) {
+                    connectionAttemptedAddresses.add(device.address)
+                }
 
-                Log.d(
-                    "MultiHopBLE",
-                    "Connecting to discovered BLE device"
-                )
+                if (shouldConnect) {
 
-                // Tekrar tekrar cihaz bulmayı durdur.
-                bleTransport.stopScanning()
+                    Log.d(
+                        "MultiHopBLE",
+                        "Connecting to discovered BLE peer: ${device.address}"
+                    )
 
-                // Bulunan cihaza GATT bağlantısı başlat.
-                bleTransport.connect(device)
+                    /*
+                     * Bulunan cihaza bağlantı isteği gönder.
+                     *
+                     * Tarama devam ettiği için başka cihazlar
+                     * bulunduğunda onlar için de connect()
+                     * çağrılabilecek.
+                     */
+                    bleTransport.connect(device)
+                }
             }
         }
+
 
         /*
          * BLE işlemleri için gereken Android izinlerini kullanıcıdan iste.
@@ -227,14 +263,30 @@ class MainActivity : ComponentActivity() {
 
             text = "CONNECT TO BLE DEVICE"
 
+
             setOnClickListener {
 
-                // Yeni bağlantı denemesine izin ver.
+                /*
+                 * Yeni tarama oturumunda cihazları
+                 * yeniden değerlendirebilmek için
+                 * önceki deneme listesini temizle.
+                 */
+                synchronized(connectionAttemptedAddresses) {
+                    connectionAttemptedAddresses.clear()
+                }
+
+                // Birden fazla cihaz için bağlantı isteğine izin ver.
                 connectionRequested = true
 
-                // BLE taramasını başlat.
+                Log.d(
+                    "MultiHopBLE",
+                    "Multi-peer BLE connection scan started"
+                )
+
+                // Uygun BLE cihazlarını taramaya başla.
                 bleTransport.startScanning()
             }
+
         }
 
 
@@ -330,6 +382,10 @@ class MainActivity : ComponentActivity() {
 
                 // Yeni bağlantı denemesine izin ver.
                 connectionRequested = false
+
+                synchronized(connectionAttemptedAddresses) {
+                    connectionAttemptedAddresses.clear()
+                }
             }
         }
 
