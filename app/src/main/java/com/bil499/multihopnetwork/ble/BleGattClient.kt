@@ -186,6 +186,12 @@ class BleGattClient(
 
         // En az bir cihaz READY olduğu için genel durumu güncelle.
         updateState(BleConnectionState.READY)
+
+        // MTU isteği başlatılamasa da bu cihaz READY oldu.
+        onPeerStateChanged?.invoke(
+            peer.device.address,
+            BleConnectionState.READY
+        )
     }
 
 
@@ -238,6 +244,12 @@ class BleGattClient(
 
             // Yalnızca bu cihazın mesaj kuyruğunu temizle.
             clearWriteQueue(peer)
+
+            // Bu cihazın bağlantısının koptuğunu bildir.
+            onPeerStateChanged?.invoke(
+                peer.device.address,
+                BleConnectionState.DISCONNECTED
+            )
         }
 
         // Bağlantısı kopan cihazı haritadan kaldır.
@@ -293,6 +305,21 @@ class BleGattClient(
     * false = bağlantı kesildi veya kurulamadı
     */
     var onConnectionChanged: ((Boolean) -> Unit)? = null
+
+    /*
+     * Belirli bir BLE cihazının bağlantı durumunu bildirir.
+     *
+     * String:
+     * Bağlanan veya bağlantısı kopan cihazın BLE adresi.
+     *
+     * BleConnectionState:
+     * CONNECTING, CONNECTED, READY veya DISCONNECTED.
+     *
+     * Neighbor Discovery bu callback sayesinde
+     * hangi komşunun durumunun değiştiğini anlayabilir.
+     */
+    var onPeerStateChanged:
+            ((String, BleConnectionState) -> Unit)? = null
 
     /*
     * BLE bağlantısının ayrıntılı durumunu
@@ -480,6 +507,12 @@ class BleGattClient(
                              * durumunu CONNECTED yapıyoruz.
                              */
                             peer.state = BleConnectionState.CONNECTED
+
+                            // Bu cihazın bağlandığını üst katmana bildir.
+                            onPeerStateChanged?.invoke(
+                                peer.device.address,
+                                BleConnectionState.CONNECTED
+                            )
 
                             Log.d(
                                 "MultiHopBLE",
@@ -764,6 +797,12 @@ class BleGattClient(
                          * için bu bağlantıyı READY yapıyoruz.
                          */
                         peer.state = BleConnectionState.READY
+
+                        // Bu cihaz artık veri göndermeye hazır.
+                        onPeerStateChanged?.invoke(
+                            peer.device.address,
+                            BleConnectionState.READY
+                        )
 
                         Log.d(
                             "MultiHopBLE",

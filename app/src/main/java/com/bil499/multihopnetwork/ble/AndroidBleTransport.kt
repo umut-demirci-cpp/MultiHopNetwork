@@ -70,6 +70,23 @@ class AndroidBleTransport(
     var onDeviceFound: ((BluetoothDevice) -> Unit)? = null
 
     /*
+     * BLE taramasında bulunan cihazın hem kendisini
+     * hem de RSSI (sinyal gücü) değerini bildirir.
+     *
+     * BluetoothDevice:
+     * Bulunan BLE cihazı.
+     *
+     * Int:
+     * RSSI değeri (dBm).
+     *
+     * Eski onDeviceFound callback'ini koruyoruz.
+     * Böylece mevcut bağlantı kodumuz bozulmaz.
+     */
+    override var onDeviceFoundWithRssi:
+            ((BluetoothDevice, Int) -> Unit)? = null
+
+
+    /*
      * BLE advertising işleminin sonucunu takip eden callback.
      *
      * Advertising başarılı başlarsa onStartSuccess,
@@ -83,9 +100,28 @@ class AndroidBleTransport(
     override var onBytesReceived: ((ByteArray) -> Unit)? = null
 
     /*
+     * Gönderen cihazın adresini ve gelen ham
+     * ByteArray verisini üst katmana aktarır.
+     *
+     * Eski onBytesReceived callback'i korunur.
+     */
+    override var onBytesReceivedFromPeer:
+            ((String, ByteArray) -> Unit)? = null
+
+    /*
     * GATT bağlantı durumunu dışarı bildiren callback.
     */
     override var onConnectionChanged: ((Boolean) -> Unit)? = null
+
+    /*
+     * Her BLE cihazının bağlantı durumu değiştiğinde
+     * adresiyle birlikte üst katmana haber verir.
+     *
+     * Eski onConnectionChanged callback'i korunur.
+     */
+    override var onPeerStateChanged:
+            ((String, BleConnectionState) -> Unit)? = null
+
 
     /*
     * Ayrıntılı BLE bağlantı durumunu
@@ -146,6 +182,12 @@ class AndroidBleTransport(
             * Böylece GATT Client bu cihaza bağlanabilecek.
             */
             onDeviceFound?.invoke(result.device)
+
+            // Komşu keşfi için cihazı RSSI değeriyle birlikte bildir.
+            onDeviceFoundWithRssi?.invoke(
+                result.device,
+                result.rssi
+            )
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -501,7 +543,7 @@ class AndroidBleTransport(
      *
      * Gerçek GATT yazma işlemini BleGattClient yapar.
      */
-    fun sendBytesTo(
+    override fun sendBytesTo(
         deviceAddress: String,
         data: ByteArray
     ) {
@@ -535,7 +577,7 @@ class AndroidBleTransport(
      *
      * Bağlantı hazır değilse null döndürür.
      */
-    fun getMaxWriteSize(deviceAddress: String): Int? {
+    override fun getMaxWriteSize(deviceAddress: String): Int? {
 
         val client = gattClient ?: return null
 
@@ -560,6 +602,24 @@ class AndroidBleTransport(
             )
 
             onConnectionChanged?.invoke(connected)
+        }
+
+
+        /*
+         * GATT Client'tan gelen cihaz bazlı bağlantı
+         * olayını Transport üzerinden diğer modüllere aktar.
+         */
+        client.onPeerStateChanged = { address, state ->
+
+            Log.d(
+                "MultiHopBLE",
+                "Transport peer state: $address -> $state"
+            )
+
+            onPeerStateChanged?.invoke(
+                address,
+                state
+            )
         }
 
         /*
@@ -595,6 +655,24 @@ class AndroidBleTransport(
             )
 
             onBytesReceived?.invoke(data)
+        }
+
+        /*
+         * GATT Server'dan gelen mesajı gönderen
+         * cihazın adresiyle birlikte iletiyoruz.
+         */
+        server.onBytesReceivedFromPeer = { address, data ->
+
+            Log.d(
+                "MultiHopBLE",
+                "Transport received ${data.size} bytes from peer $address"
+            )
+
+            // Veriyi üst katmana gönderen adresiyle aktar.
+            onBytesReceivedFromPeer?.invoke(
+                address,
+                data
+            )
         }
     }
 }
