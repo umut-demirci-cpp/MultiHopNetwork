@@ -263,7 +263,6 @@ class AndroidBleTransport(
             return
         }
 
-
         advertiser.startAdvertising(
             settings,
             data,
@@ -525,6 +524,23 @@ class AndroidBleTransport(
         client.sendBytesTo(deviceAddress, data)
     }
 
+
+    /*
+     * Belirtilen cihaz için BLE'nin izin verdiği
+     * maksimum GATT Write veri boyutunu döndürür.
+     *
+     * Bu değer ağ paketinin tamamı için geçerlidir.
+     * Packet Format modülü kendi header boyutunu
+     * bu değerden çıkarmalıdır.
+     *
+     * Bağlantı hazır değilse null döndürür.
+     */
+    fun getMaxWriteSize(deviceAddress: String): Int? {
+
+        val client = gattClient ?: return null
+
+        return client.getMaxWriteSize(deviceAddress)
+    }
 
     /*
     * GATT Client ile Transport katmanını bağlar.
