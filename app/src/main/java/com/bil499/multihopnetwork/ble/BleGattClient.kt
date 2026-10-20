@@ -147,6 +147,55 @@ class BleGattClient(
 
 
     /*
+     * MTU isteği başlatılamazsa ilgili cihazı
+     * varsayılan 23 byte MTU ile READY yapar.
+     *
+     * Diğer BLE cihazlarının bağlantı bilgilerini
+     * değiştirmez.
+     */
+    private fun useDefaultMtu(gatt: BluetoothGatt) {
+
+        val peer = findPeerConnection(gatt)
+
+        if (peer == null) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot use default MTU: Peer not found"
+            )
+            return
+        }
+
+        /*
+         * Yalnızca bu cihazın MTU değerini
+         * ve bağlantı durumunu güncelle.
+         */
+        synchronized(connectionsLock) {
+
+            if (connections[peer.device.address] !== peer) {
+                return
+            }
+
+            peer.mtu = 23
+            peer.state = BleConnectionState.READY
+        }
+
+        Log.d(
+            "MultiHopBLE",
+            "Peer READY with default MTU: ${peer.device.address}, MTU: 23"
+        )
+
+        // En az bir cihaz READY olduğu için genel durumu güncelle.
+        updateState(BleConnectionState.READY)
+
+        // MTU isteği başlatılamasa da bu cihaz READY oldu.
+        onPeerStateChanged?.invoke(
+            peer.device.address,
+            BleConnectionState.READY
+        )
+    }
+
+
+    /*
      * Gelen GATT callback'inin geçerli bir bağlantıya
      * ait olup olmadığını kontrol eder.
      *
@@ -195,6 +244,12 @@ class BleGattClient(
 
             // Yalnızca bu cihazın mesaj kuyruğunu temizle.
             clearWriteQueue(peer)
+
+            // Bu cihazın bağlantısının koptuğunu bildir.
+            onPeerStateChanged?.invoke(
+                peer.device.address,
+                BleConnectionState.DISCONNECTED
+            )
         }
 
         // Bağlantısı kopan cihazı haritadan kaldır.
@@ -250,6 +305,21 @@ class BleGattClient(
     * false = bağlantı kesildi veya kurulamadı
     */
     var onConnectionChanged: ((Boolean) -> Unit)? = null
+
+    /*
+     * Belirli bir BLE cihazının bağlantı durumunu bildirir.
+     *
+     * String:
+     * Bağlanan veya bağlantısı kopan cihazın BLE adresi.
+     *
+     * BleConnectionState:
+     * CONNECTING, CONNECTED, READY veya DISCONNECTED.
+     *
+     * Neighbor Discovery bu callback sayesinde
+     * hangi komşunun durumunun değiştiğini anlayabilir.
+     */
+    var onPeerStateChanged:
+            ((String, BleConnectionState) -> Unit)? = null
 
     /*
     * BLE bağlantısının ayrıntılı durumunu
@@ -438,6 +508,12 @@ class BleGattClient(
                              */
                             peer.state = BleConnectionState.CONNECTED
 
+                            // Bu cihazın bağlandığını üst katmana bildir.
+                            onPeerStateChanged?.invoke(
+                                peer.device.address,
+                                BleConnectionState.CONNECTED
+                            )
+
                             Log.d(
                                 "MultiHopBLE",
                                 "Peer state updated: ${peer.device.address} -> CONNECTED"
@@ -622,10 +698,8 @@ class BleGattClient(
                             "MTU request could not start, using default MTU"
                         )
 
-                        currentMtu = 23
-
-                        updateState(BleConnectionState.READY)
-                        sendMessage("Hello")
+                        // Bu GATT bağlantısını varsayılan MTU ile hazırla.
+                        useDefaultMtu(gatt)
                     }
 
                 } else {
@@ -635,10 +709,7 @@ class BleGattClient(
                         "Cannot request MTU: BLUETOOTH_CONNECT permission missing"
                     )
 
-                    currentMtu = 23
-
-                    updateState(BleConnectionState.READY)
-                    sendMessage("Hello")
+                    // İzin eksikliğinde bağlantıyı READY ilan etmiyoruz.
                 }
             }
 
@@ -726,6 +797,12 @@ class BleGattClient(
                          * için bu bağlantıyı READY yapıyoruz.
                          */
                         peer.state = BleConnectionState.READY
+
+                        // Bu cihaz artık veri göndermeye hazır.
+                        onPeerStateChanged?.invoke(
+                            peer.device.address,
+                            BleConnectionState.READY
+                        )
 
                         Log.d(
                             "MultiHopBLE",
@@ -1003,6 +1080,43 @@ class BleGattClient(
 
         // Mesajı bu cihazın kuyruğuna yönlendir.
         sendBytesTo(peer.device.address, data)
+    }
+
+
+    /*
+     * Belirtilen BLE cihazına tek bir GATT Write
+     * işleminde gönderilebilecek maksimum
+     * ByteArray boyutunu döndürür.
+     *
+     * Örnek:
+     * MTU 517 ise -> 514 byte
+     * MTU 247 ise -> 244 byte
+     * MTU 23 ise -> 20 byte
+     *
+     * Cihaz bağlı değilse veya READY değilse
+     * null döndürür.
+     */
+    fun getMaxWriteSize(deviceAddress: String): Int? {
+
+        /*
+         * connections haritasına farklı thread'lerden
+         * erişilebildiği için synchronized kullanıyoruz.
+         */
+        return synchronized(connectionsLock) {
+
+            val peer = connections[deviceAddress]
+
+            if (peer?.state == BleConnectionState.READY) {
+
+                // ATT Write başlığı için 3 byte çıkarılır.
+                peer.mtu - 3
+
+            } else {
+
+                // Cihaz bilinmiyor veya henüz hazır değil.
+                null
+            }
+        }
     }
 
 
