@@ -26,6 +26,22 @@ class BleGattServer(
     var onBytesReceived: ((ByteArray) -> Unit)? = null
 
     /*
+     * Gelen BLE verisini, gönderen cihazın
+     * Bluetooth adresiyle birlikte bildirir.
+     *
+     * String:
+     * Mesajı gönderen cihazın BLE adresi.
+     *
+     * ByteArray:
+     * Gelen ham veri.
+     *
+     * Eski onBytesReceived callback'ini koruyoruz.
+     * Böylece diğer modüllerin mevcut kodları bozulmaz.
+     */
+    var onBytesReceivedFromPeer:
+            ((String, ByteArray) -> Unit)? = null
+
+    /*
      * Android'in Bluetooth servisine erişmek için BluetoothManager kullanılır.
      * Bu manager üzerinden GATT Server açacağız.
      */
@@ -171,6 +187,14 @@ class BleGattServer(
                      * modüllere bildiriyoruz.
                      */
                     onBytesReceived?.invoke(receivedData)
+
+
+                    // Gelen veriyi gönderen cihazın adresiyle birlikte bildir.
+                    onBytesReceivedFromPeer?.invoke(
+                        device.address,
+                        receivedData
+                    )
+
 
                 } else {
 
