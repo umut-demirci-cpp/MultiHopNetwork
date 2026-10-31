@@ -7,6 +7,7 @@ interface BleTransport {
     /*
      * BLE üzerinden cihazımızın yayın yapmasını başlatır.
      */
+    @Deprecated("Use startAdvertising(nodeId)")
     fun startAdvertising()
 
     /*
@@ -48,8 +49,23 @@ interface BleTransport {
      * Neighbor Discovery modülü bu callback'i
      * komşu tablosunu güncellemek için kullanabilir.
      */
+    @Deprecated("Use onPeerDiscovered")
     var onDeviceFoundWithRssi:
             ((BluetoothDevice, Int) -> Unit)?
+
+
+    /*
+     * BLE taramasında Node ID'si okunabilen
+     * cihazları Neighbor Discovery'ye bildirir.
+     *
+     * address: Cihazın BLE adresi
+     * rssi: Sinyal gücü (dBm)
+     * nodeId: Cihazın ağ üzerindeki kimliği
+     *
+     * Node ID, Scan Response içinden okunur.
+     */
+    var onPeerDiscovered:
+            ((address: String, rssi: Int, nodeId: Int) -> Unit)?
 
     /*
     * Keşfedilen BLE cihazına GATT bağlantısı başlatır.
@@ -58,12 +74,30 @@ interface BleTransport {
     * Bu fonksiyonun çağrılması bağlantının
     * hemen kurulduğu anlamına gelmez.
     */
+    @Deprecated("Use connect(address)")
     fun connect(device: BluetoothDevice)
+
+    /*
+     * BLE adresini kullanarak bağlantı başlatır.
+     *
+     * Neighbor Discovery sadece adresi bilir.
+     * BluetoothDevice nesnesiyle BLE katmanı ilgilenir.
+     */
+    fun connect(address: String)
 
     /*
      * Mevcut GATT Client bağlantısını kapatır.
      */
+    @Deprecated("Use disconnect(address)")
     fun disconnect()
+
+    /*
+     * Yalnızca belirtilen BLE cihazının
+     * GATT Client bağlantısını kapatır.
+     *
+     * Diğer cihazların bağlantıları korunur.
+     */
+    fun disconnect(address: String)
 
     /*
      * Karşı cihaza ham byte verisi gönderir.
@@ -71,24 +105,24 @@ interface BleTransport {
      * Paketlerin oluşturulması ve yorumlanması
      * BLE katmanının sorumluluğunda değildir.
      */
+    @Deprecated("Use sendBytesTo(address, data)")
     fun sendBytes(data: ByteArray)
 
     /*
-     * Ham ByteArray verisini belirli bir BLE cihazına gönderir.
+     * Belirtilen BLE cihazına ham veri gönderir.
      *
-     * deviceAddress:
-     * Hedef cihazın Bluetooth adresi.
+     * true:
+     * Veri cihazın FIFO kuyruğuna kabul edildi.
      *
-     * data:
-     * Gönderilecek ham ağ paketi.
+     * false:
+     * Veri kuyruğa kabul edilmedi.
      *
-     * Çoklu bağlantıda mesajın hangi cihaza
-     * gönderileceğini belirlemek için kullanılır.
+     * true, karşı cihazın veriyi teslim aldığı anlamına gelmez.
      */
     fun sendBytesTo(
         deviceAddress: String,
         data: ByteArray
-    )
+    ): Boolean
 
     /*
      * Belirli bir BLE cihazına tek GATT Write
@@ -110,6 +144,7 @@ interface BleTransport {
      * Diğer modüller bu callback üzerinden
      * gelen verilere erişebilir.
      */
+    @Deprecated("Use onBytesReceivedFromPeer")
     var onBytesReceived: ((ByteArray) -> Unit)?
 
     /*
@@ -132,6 +167,7 @@ interface BleTransport {
     * true  = bağlantı kuruldu
     * false = bağlantı kesildi veya hata oluştu
     */
+    @Deprecated("Use onPeerStateChanged")
     var onConnectionChanged: ((Boolean) -> Unit)?
 
     /*
@@ -159,5 +195,6 @@ interface BleTransport {
     * CONNECTED
     * READY
     */
+    @Deprecated("Use onPeerStateChanged")
     var onStateChanged: ((BleConnectionState) -> Unit)?
 }
