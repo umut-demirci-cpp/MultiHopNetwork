@@ -1135,7 +1135,7 @@ class BleGattClient(
     fun sendBytesTo(
         deviceAddress: String,
         data: ByteArray
-    ) {
+    ): Boolean {
 
         // Boş veri gönderilmesini engelle.
         if (data.isEmpty()) {
@@ -1143,7 +1143,7 @@ class BleGattClient(
                 "MultiHopBLE",
                 "Cannot send empty message"
             )
-            return
+            return false
         }
 
         /*
@@ -1161,7 +1161,7 @@ class BleGattClient(
                 "MultiHopBLE",
                 "Cannot send bytes: Unknown peer $deviceAddress"
             )
-            return
+            return false
         }
 
         /*
@@ -1187,7 +1187,7 @@ class BleGattClient(
                 "MultiHopBLE",
                 "Cannot send bytes: Peer $deviceAddress is not READY"
             )
-            return
+            return false
         }
 
         /*
@@ -1203,7 +1203,7 @@ class BleGattClient(
                 "MultiHopBLE",
                 "Cannot send bytes: ${data.size} exceeds peer limit $maxPayload"
             )
-            return
+            return false
         }
 
         /*
@@ -1218,7 +1218,7 @@ class BleGattClient(
                     "MultiHopBLE",
                     "GATT peer write queue is full: $deviceAddress"
                 )
-                return
+                return false
             }
 
             // Gönderilecek verinin kopyasını sakla.
@@ -1235,6 +1235,9 @@ class BleGattClient(
          * sıradaki GATT Write işlemini başlat.
          */
         startNextWrite(peer)
+
+        // Veri hedef cihazın kuyruğuna kabul edildi.
+        return true
     }
 
 
@@ -1433,6 +1436,65 @@ class BleGattClient(
         sendBytes(data)
     }
 
+    /*
+     * Yalnızca belirtilen BLE cihazının
+     * GATT Client bağlantısını kapatır.
+     *
+     * Diğer cihazların bağlantıları ve mesaj
+     * kuyrukları korunur.
+     */
+    fun disconnect(deviceAddress: String) {
+
+        /*
+         * Android 12 (API 31) ve üzerindeki cihazlarda
+         * GATT bağlantısını kapatmak için
+         * BLUETOOTH_CONNECT izni gereklidir.
+         *
+         * İzin yoksa SecurityException oluşmasını
+         * önlemek için işlemi başlatmıyoruz.
+         */
+        if (ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+
+            Log.e(
+                "MultiHopBLE",
+                "Cannot disconnect peer: BLUETOOTH_CONNECT permission missing"
+            )
+
+            return
+        }
+
+        // Belirtilen cihazın bağlantısını bul.
+        val peer = synchronized(connectionsLock) {
+            connections[deviceAddress]
+        }
+
+        // Böyle bir bağlantı yoksa işlem yapma.
+        if (peer == null) {
+
+            Log.w(
+                "MultiHopBLE",
+                "Disconnect ignored: Peer not found: $deviceAddress"
+            )
+
+            return
+        }
+
+        // Yalnızca bu cihazın bekleyen mesajlarını temizle.
+        clearWriteQueue(peer)
+
+        Log.d(
+            "MultiHopBLE",
+            "Disconnect requested for peer: $deviceAddress"
+        )
+
+        // GATT bağlantısını kapatma isteği gönder.
+        // DISCONNECTED olayı mevcut GATT callback'inde işlenir.
+        peer.gatt?.disconnect()
+    }
 
     /*
      * Aktif bütün GATT Client bağlantılarını kapatır.
