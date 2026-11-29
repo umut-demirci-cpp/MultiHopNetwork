@@ -31,7 +31,7 @@ class PacketCodecTest {
         val original = Packet.data(idA, idB, "Merhaba ağ! ğüşıöç")
         val decoded = PacketCodec.deserialize(PacketCodec.serialize(original))
         assertEquals(original, decoded)
-        assertEquals("Merhaba ağ! ğüşıöç", decoded!!.payloadAsText())
+        assertEquals("Merhaba ağ! ğüşıöç", decoded!!.messageText())
     }
 
     @Test
@@ -58,7 +58,8 @@ class PacketCodecTest {
 
     @Test
     fun maxSizeData_is244Bytes_andRoundTrips() {
-        val text = "x".repeat(Packet.MAX_PAYLOAD_SIZE)
+        // Şifreleme 28 byte eklediği için en uzun metin MAX_TEXT_SIZE (196) byte'tır.
+        val text = "x".repeat(Packet.MAX_TEXT_SIZE)
         val original = Packet.data(idA, idB, text)
         val bytes = PacketCodec.serialize(original)
         assertEquals(Packet.MAX_PACKET_SIZE, bytes.size)
@@ -183,8 +184,8 @@ class PacketCodecTest {
     // ---------------------------------------------------------------
 
     @Test
-    fun data_textLongerThan224Bytes_throws() {
-        val tooLong = "x".repeat(Packet.MAX_PAYLOAD_SIZE + 1)
+    fun data_textLongerThanMaxTextSize_throws() {
+        val tooLong = "x".repeat(Packet.MAX_TEXT_SIZE + 1)
         assertThrows(IllegalArgumentException::class.java) {
             Packet.data(idA, idB, tooLong)
         }
@@ -192,10 +193,10 @@ class PacketCodecTest {
 
     @Test
     fun data_turkishTextCountsUtf8Bytes() {
-        // "ğ" UTF-8'de 2 byte'tır: 112 tane "ğ" = 224 byte (sığar), 113 tane = 226 byte (sığmaz).
-        Packet.data(idA, idB, "ğ".repeat(112))
+        // "ğ" UTF-8'de 2 byte'tır: 98 tane "ğ" = 196 byte (sığar), 99 tane = 198 byte (sığmaz).
+        Packet.data(idA, idB, "ğ".repeat(98))
         assertThrows(IllegalArgumentException::class.java) {
-            Packet.data(idA, idB, "ğ".repeat(113))
+            Packet.data(idA, idB, "ğ".repeat(99))
         }
     }
 
