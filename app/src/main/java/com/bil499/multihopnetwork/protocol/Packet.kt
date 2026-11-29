@@ -1,6 +1,19 @@
 package com.bil499.multihopnetwork.protocol
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.random.Random
+
+/*
+ * Bir paketi ağ genelinde benzersiz şekilde tanımlayan anahtar.
+ *
+ * Forwarding, tekrar engelleme önbelleğinde bu anahtarı kullanır:
+ * aynı (source, packetId) ikilisi ikinci kez gelirse paket atılır.
+ */
+data class PacketKey(
+    val source: Int,
+    val packetId: Int
+)
 
 /*
  * Ağda dolaşan tek bir paketi temsil eder.
@@ -11,13 +24,21 @@ import kotlin.random.Random
  *
  * Bu sınıf sadece verinin ŞEKLİNİ tanımlar.
  * ByteArray'e çevirme işini PacketCodec yapar.
+ *
+ * Paket türleri ve alanları:
+ *
+ * | Tür   | source           | destination       | ttl | payload                         | Boyut      |
+ * |-------|------------------|-------------------|-----|---------------------------------|------------|
+ * | HELLO | Gönderenin ID'si | BROADCAST_ID      | 1   | Boş                             | 20 byte    |
+ * | DATA  | Mesajı yazan     | Hedef cihaz       | 5   | UTF-8 metin, en fazla 224 byte  | 20 + metin |
+ * | ACK   | DATA'yı alan     | DATA'nın source'u | 5   | Onaylanan DATA'nın packetId'si  | 24 byte    |
  */
 data class Packet(
 
     // Paketin türü: DATA, HELLO veya ACK.
     val type: PacketType,
 
-    // Paketin takip numarası. Aynı mesajın parçaları aynı ID'yi taşır.
+    // Paketin takip numarası. Her yeni paket için rastgele üretilir.
     val packetId: Int,
 
     // Gönderen cihazın 4 byte'lık kimliği.
@@ -26,16 +47,16 @@ data class Packet(
     // Hedef cihazın 4 byte'lık kimliği. BROADCAST_ID ise herkese gider.
     val destination: Int,
 
-    // Kalan atlama hakkı. Her relay 1 azaltır, 0 olunca paket atılır.
+    // Kalan atlama hakkı. Her relay 1 azaltır.
     val ttl: Int = DEFAULT_TTL,
 
     // Paketin şimdiye kadar kaç cihazdan geçtiği.
     val hopCount: Int = 0,
 
-    // Bu parça kaçıncı parça (0'dan başlar). Tek parçalı mesajda 0.
+    // Parçalama bu sürümde kullanılmaz: her zaman 0.
     val fragmentIndex: Int = 0,
 
-    // Mesaj toplam kaç parçadan oluşuyor. Tek parçalı mesajda 1.
+    // Parçalama bu sürümde kullanılmaz: her zaman 1.
     val fragmentCount: Int = 1,
 
     // Asıl içerik. Metin, boş veya başka bir veri olabilir.
@@ -52,13 +73,41 @@ data class Packet(
     init {
         require(ttl in 0..255) { "ttl 0-255 arasında olmalı: $ttl" }
         require(hopCount in 0..255) { "hopCount 0-255 arasında olmalı: $hopCount" }
-        require(fragmentCount in 1..255) { "fragmentCount 1-255 arasında olmalı: $fragmentCount" }
-        require(fragmentIndex in 0 until fragmentCount) {
-            "fragmentIndex 0 ile ${fragmentCount - 1} arasında olmalı: $fragmentIndex"
+        require(fragmentIndex == 0 && fragmentCount == 1) {
+            "Parçalama kullanılmıyor: fragmentIndex 0, fragmentCount 1 olmalı " +
+                    "($fragmentIndex/$fragmentCount)"
         }
         require(payload.size <= MAX_PAYLOAD_SIZE) {
             "payload en fazla $MAX_PAYLOAD_SIZE byte olabilir: ${payload.size}"
         }
+    }
+
+    /*
+     * Tekrar engelleme anahtarı: (source, packetId).
+     */
+    val key: PacketKey
+        get() = PacketKey(source, packetId)
+
+    /*
+     * Bir sonraki cihaza aktarılacak kopyayı üretir:
+     * ttl 1 azalır, hopCount 1 artar, diğer her şey aynı kalır.
+     *
+     * ttl 1'den küçükse paket aktarılamaz: IllegalStateException.
+     */
+    fun forwarded(): Packet {
+        check(ttl >= 1) { "ttl 1'den küçük paket aktarılamaz: $ttl" }
+        return copy(ttl = ttl - 1, hopCount = hopCount + 1)
+    }
+
+    /*
+     * Bu bir ACK ise, onaylanan DATA paketinin packetId'sini döndürür.
+     *
+     * Paket ACK değilse veya payload tam 4 byte değilse null döner.
+     */
+    fun ackedPacketId(): Int? {
+        if (type != PacketType.ACK) return null
+        if (payload.size != 4) return null
+        return ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN).getInt()
     }
 
     /*
@@ -112,7 +161,6 @@ data class Packet(
         return "Packet(type=$type, id=$packetId, " +
                 "src=${idToHex(source)}, dst=${idToHex(destination)}, " +
                 "ttl=$ttl, hops=$hopCount, " +
-                "frag=${fragmentIndex + 1}/$fragmentCount, " +
                 "payload=${payload.size} bytes)"
     }
 
@@ -138,8 +186,14 @@ data class Packet(
         // "Herkese" anlamına gelen hedef kimliği (0xFFFFFFFF).
         const val BROADCAST_ID = -1
 
-        // Yeni paketlerin başlangıç TTL değeri.
+        // DATA ve ACK paketlerinin başlangıç TTL değeri.
         const val DEFAULT_TTL = 5
+
+        // HELLO paketlerinin TTL değeri. HELLO asla aktarılmaz.
+        const val HELLO_TTL = 1
+
+        // ACK payload'ının boyutu: onaylanan packetId (4 byte).
+        const val ACK_PAYLOAD_SIZE = 4
 
         /*
          * Yeni bir paket için rastgele bir takip numarası üretir.
@@ -148,6 +202,7 @@ data class Packet(
 
         /*
          * Metin mesajı taşıyan bir DATA paketi oluşturur.
+         * Metin UTF-8'de 224 byte'tan uzunsa IllegalArgumentException fırlatır.
          *
          * Örnek:
          * val packet = Packet.data(myId, targetId, "Merhaba")
@@ -158,6 +213,7 @@ data class Packet(
                 packetId = newPacketId(),
                 source = source,
                 destination = destination,
+                ttl = DEFAULT_TTL,
                 payload = text.toByteArray(Charsets.UTF_8)
             )
         }
@@ -175,7 +231,38 @@ data class Packet(
                 packetId = newPacketId(),
                 source = source,
                 destination = BROADCAST_ID,
-                ttl = 1
+                ttl = HELLO_TTL
+            )
+        }
+
+        /*
+         * Bir DATA paketini onaylayan ACK paketi oluşturur.
+         *
+         * source:        DATA'yı alan cihaz (yani biz)
+         * destination:   DATA'nın source'u (mesajı gönderen)
+         * ackedPacketId: onaylanan DATA'nın packetId'si
+         *
+         * ACK'nin kendi packetId'si yeni ve rastgeledir; onaylanan
+         * paketin ID'si yalnız payload'a yazılır. Böylece tekrar
+         * engelleme ACK ile DATA'yı karıştırmaz.
+         *
+         * Örnek:
+         * val ack = Packet.ack(myId, packet.source, packet.packetId)
+         */
+        fun ack(source: Int, destination: Int, ackedPacketId: Int): Packet {
+            val payload = ByteBuffer
+                .allocate(ACK_PAYLOAD_SIZE)
+                .order(ByteOrder.BIG_ENDIAN)
+                .putInt(ackedPacketId)
+                .array()
+
+            return Packet(
+                type = PacketType.ACK,
+                packetId = newPacketId(),
+                source = source,
+                destination = destination,
+                ttl = DEFAULT_TTL,
+                payload = payload
             )
         }
 
