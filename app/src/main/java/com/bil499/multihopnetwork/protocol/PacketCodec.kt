@@ -7,8 +7,8 @@ import java.nio.ByteOrder
  * Packet <-> ByteArray dönüşümünü yapar.
  *
  * BLE katmanı sadece ByteArray taşıyabilir:
- * - Göndermeden önce: serialize(packet) -> transport.sendBytes(...)
- * - Alınca: onBytesReceived -> deserialize(bytes)
+ * - Göndermeden önce: serialize(packet) -> transport.sendBytesTo(address, bytes)
+ * - Alınca: onBytesReceivedFromPeer -> deserialize(bytes)
  *
  * Paket formatı (v1), toplam 20 byte header + payload:
  *
@@ -21,8 +21,8 @@ import java.nio.ByteOrder
  * | 4-7   | packetId      | 4     |
  * | 8-11  | source        | 4     |
  * | 12-15 | destination   | 4     |
- * | 16    | fragmentIndex | 1     |
- * | 17    | fragmentCount | 1     |
+ * | 16    | fragmentIndex | 1     |  (bu sürümde her zaman 0)
+ * | 17    | fragmentCount | 1     |  (bu sürümde her zaman 1)
  * | 18-19 | payloadLength | 2     |
  * | 20... | payload       | değişken |
  *
@@ -99,7 +99,7 @@ object PacketCodec {
         val payload = ByteArray(payloadLength)
         buffer.get(payload)
 
-        // 6) Packet kendi kurallarını kontrol eder (fragmentIndex vb.).
+        // 6) Packet kendi kurallarını kontrol eder (parça alanları vb.).
         // Kural bozuksa exception yerine null dönüyoruz.
         return try {
             Packet(
