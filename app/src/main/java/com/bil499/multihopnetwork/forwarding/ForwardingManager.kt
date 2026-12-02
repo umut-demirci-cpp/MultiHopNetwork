@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.bil499.multihopnetwork.ble.BleTransport
 import com.bil499.multihopnetwork.neighbor.NeighborDirectory
+import com.bil499.multihopnetwork.node.NodeIdentity
 import com.bil499.multihopnetwork.protocol.Packet
 import com.bil499.multihopnetwork.protocol.PacketCodec
 import com.bil499.multihopnetwork.protocol.PacketKey
@@ -18,9 +19,9 @@ import java.util.concurrent.TimeUnit
  * BLE'den gelen her byte dizisinin girdiği tek kapıdır:
  * - Paketi çözer, HELLO'yu Neighbor Discovery'ye verir,
  * - Routing'e ters yolu öğretir,
- * - Tekrarları atar, hedef kendisiyse teslim edip ACK döner,
- * - Başkasına aitse Routing'in seçtiği sonraki adıma iletir;
- *   yol yoksa geldiği komşu hariç aktif komşulara taşırır (flooding).
+ * - Tekrarları atar, hedef kendisiyse şifreyi çözüp teslim eder ve ACK döner,
+ * - Başkasına aitse şifreli payload'a dokunmadan Routing'in seçtiği
+ *   sonraki adıma iletir; yol yoksa geldiği komşu hariç aktif komşulara taşırır.
  *
  * İŞ PARÇACIĞI KURALI:
  * Bütün fonksiyonlar ve zamanlayıcılar tek ağ iş parçacığında
@@ -65,13 +66,13 @@ class ForwardingManager(
             return
         }
 
-        // 4. Kendi paketimiz geri dönmüşse at
-        if (packet.source == myId) {
+        // 4. Kendi paketimiz geri dönmüşse veya kaynak kimliği geçersizse at
+        if (packet.source == myId || !NodeIdentity.isValid(packet.source)) {
             return
         }
 
         // 5. Broadcast DATA veya ACK bu sürümde desteklenmiyor, at
-        if (packet.destination == Packet.BROADCAST_ID) {
+        if (packet.isBroadcast()) {
             return
         }
 
@@ -102,6 +103,7 @@ class ForwardingManager(
         }
 
         // 10. TTL azaltılmış ve hopCount artırılmış kopyayı geldiği komşu hariç ilet
+        // (Şifreli payload olduğu gibi korunur; relay cihaz şifreyi çözmez)
         send(packet.forwarded(), exclude = prevHop)
     }
 
@@ -111,15 +113,18 @@ class ForwardingManager(
      */
     fun sendMessage(destination: Int, text: String): Int {
 
-        require(destination != 0 && destination != Packet.BROADCAST_ID && destination != myId) {
+        require(NodeIdentity.isValid(destination) && destination != myId) {
             "Invalid destination ID: $destination"
         }
 
+        // AES-GCM şifrelemesi 28 byte ek yük (nonce + tag) getirdiği için
+        // düz metin sınırı Packet.MAX_TEXT_SIZE (196 byte) ile kontrol edilir.
         val textBytes = text.toByteArray(Charsets.UTF_8)
-        require(textBytes.size <= Packet.MAX_PAYLOAD_SIZE) {
-            "Message exceeds ${Packet.MAX_PAYLOAD_SIZE} bytes: ${textBytes.size}"
+        require(textBytes.size <= Packet.MAX_TEXT_SIZE) {
+            "Message exceeds ${Packet.MAX_TEXT_SIZE} bytes: ${textBytes.size}"
         }
 
+        // Packet.data() metni otomatik olarak AES-256-GCM ile şifreler
         val packet = Packet.data(myId, destination, text)
         markSeen(packet.key)
 
@@ -158,7 +163,14 @@ class ForwardingManager(
     private fun handleLocalDelivery(packet: Packet) {
         when (packet.type) {
             PacketType.DATA -> {
-                val text = packet.payloadAsText()
+                // AES-GCM şifresini çöz ve header mührünü doğrula.
+                // Anahtar yanlışsa veya paket yolda bozulduysa null döner; atılır ve ACK dönülmez.
+                val text = packet.messageText()
+                if (text == null) {
+                    log("Decryption/authentication failed for packet ${packet.packetId}, dropped")
+                    return
+                }
+
                 log("DATA delivered from ${Packet.idToHex(packet.source)} (hops=${packet.hopCount})")
                 listeners.forEach { it.onMessageReceived(packet.source, text, packet.hopCount) }
 
