@@ -1,19 +1,19 @@
 package com.bil499.multihopnetwork
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.text.InputType
 import android.util.Log
-import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -21,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.widget.doAfterTextChanged
 import com.bil499.multihopnetwork.forwarding.DeliveryStatus
 import com.bil499.multihopnetwork.protocol.Packet
+import com.bil499.multihopnetwork.ui.AliasBook
 import com.bil499.multihopnetwork.ui.InputRules
 
 /*
@@ -28,10 +29,11 @@ import com.bil499.multihopnetwork.ui.InputRules
  *
  * Fiziksel testlerde kullanılır; asıl UI hazır olunca kaldırılacak.
  *
- * - Hedef seçerek (listeden veya elle ID girerek) mesaj gönderme
+ * - Görülen her cihaz listede kalır; hedef listeden seçilir
+ * - Cihazlara elle isim verilir; isimler bu telefonda saklanır
+ * - Demo filtresi tik kutularıyla: aynı odadaki cihazlarla çok atlamalı
+ *   zincir kurmak için belirli cihazları yok sayma (iki tarafta da kurulmalı)
  * - Komşular, yollar, giden ve gelen mesajların okunabilir listesi
- * - Demo filtresi: aynı odadaki cihazlarla çok atlamalı zincir kurmak
- *   için belirli ID'leri yok sayma (iki tarafta da kurulmalı)
  */
 class MainActivity : ComponentActivity() {
 
@@ -43,11 +45,14 @@ class MainActivity : ComponentActivity() {
      */
     private lateinit var meshNode: MeshNode
 
+    // Cihazlara elle verilen isimler. Telefonda saklanır.
+    private lateinit var aliasBook: AliasBook
+
     private lateinit var headerText: TextView
-    private lateinit var filterInput: EditText
-    private lateinit var destinationSpinner: Spinner
-    private lateinit var destinationAdapter: ArrayAdapter<String>
-    private lateinit var manualIdInput: EditText
+    private lateinit var aliasList: LinearLayout
+    private lateinit var targetList: LinearLayout
+    private lateinit var filterList: LinearLayout
+    private lateinit var applyFilterButton: Button
     private lateinit var messageInput: EditText
     private lateinit var byteCountText: TextView
     private lateinit var sendButton: Button
@@ -59,14 +64,36 @@ class MainActivity : ComponentActivity() {
     // MeshNode'dan alınan en güncel ağ durumu.
     private var latestSnapshot: MeshSnapshot? = null
 
-    // Listedeki hedeflerin ID'leri, açılır listeyle aynı sırada.
-    private var destinationIds: List<Int> = emptyList()
+    /*
+     * Bu çalıştırmada görülen bütün cihazlar, hex sırasıyla.
+     *
+     * Yok sayılan bir cihaz komşu tablosuna hiç girmediği için
+     * burada ayrıca tutulur; böylece tiki kaldırılabilir ve
+     * çok atlamalı testte hedef olarak seçilebilir.
+     */
+    private val knownDevices = sortedSetOf(compareBy<Int> { it.toLong() and 0xFFFFFFFFL })
+
+    // Ekrandaki satırların hangi cihazlar için kurulduğu.
+    private var renderedDevices: List<Int> = emptyList()
+
+    private val targetButtons = mutableMapOf<Int, RadioButton>()
+    private val filterBoxes = mutableMapOf<Int, CheckBox>()
+
+    // Seçili hedef.
+    private var selectedTarget: Int? = null
+
+    // Tiklenen ama henüz uygulanmamış filtre.
+    private val pendingIgnored = mutableSetOf<Int>()
 
     // Ağın başlatılacağı veya yeniden başlatılacağı ayar.
     private var currentConfig = MeshConfig()
 
     // Filtre uygulanınca ağ durur; durduğu bildirilince yeniden başlar.
     private var restartPending = false
+
+    // Son yeniden başlatma zamanı. Android taramayı 30 sn'de
+    // en fazla 5 kez başlatmaya izin verir; sık başlatmayı engelliyoruz.
+    private var lastRestartAt = 0L
 
     private var permissionsGranted = false
 
@@ -99,6 +126,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         meshNode = MeshNode(this)
+        aliasBook = loadAliases()
 
         setContentView(buildLayout())
 
@@ -120,38 +148,33 @@ class MainActivity : ComponentActivity() {
         headerText = TextView(this).apply {
             textSize = 18f
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            text = "Benim ID'm: ${Packet.idToHex(meshNode.myId)}\nBaşlatılıyor..."
+            text = "Ben: ${aliasBook.label(meshNode.myId)}\nBaşlatılıyor..."
         }
 
-        filterInput = EditText(this).apply {
-            hint = "Yok sayılacak ID'ler (ör. 0A0A0A0A, 0C0C0C0C)"
-            inputType = InputType.TYPE_CLASS_TEXT or
-                    InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            typeface = Typeface.MONOSPACE
+        targetList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
 
-        val applyFilterButton = Button(this).apply {
-            text = "Filtreyi uygula (ağı yeniden başlatır)"
+        filterList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        aliasList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        applyFilterButton = Button(this).apply {
+            text = "Filtreyi uygula"
             setOnClickListener { applyFilter() }
         }
 
-        destinationAdapter = ArrayAdapter<String>(
-            this,
-            android.R.layout.simple_spinner_item,
-            mutableListOf()
-        ).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-
-        destinationSpinner = Spinner(this).apply {
-            adapter = destinationAdapter
-        }
-
-        manualIdInput = EditText(this).apply {
-            hint = "veya hedef ID'yi elle gir (8 hex)"
-            inputType = InputType.TYPE_CLASS_TEXT or
-                    InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            typeface = Typeface.MONOSPACE
+        val clearFilterButton = Button(this).apply {
+            text = "Filtreyi temizle"
+            setOnClickListener {
+                pendingIgnored.clear()
+                filterBoxes.values.forEach { it.isChecked = false }
+                applyFilter()
+            }
         }
 
         messageInput = EditText(this).apply {
@@ -180,16 +203,28 @@ class MainActivity : ComponentActivity() {
 
             addView(headerText)
 
-            addView(sectionTitle("Demo filtresi"))
-            addView(filterInput)
-            addView(applyFilterButton)
-
-            addView(sectionTitle("Mesaj gönder"))
-            addView(destinationSpinner)
-            addView(manualIdInput)
+            addView(sectionTitle("Hedef"))
+            addView(hintText("Cihazlar görüldükçe listeye eklenir."))
+            addView(targetList)
             addView(messageInput)
             addView(byteCountText)
             addView(sendButton)
+
+            addView(sectionTitle("Demo filtresi (yok sayılacaklar)"))
+            addView(hintText(
+                "Tikle ve 'Uygula'ya bas. Filtre iki telefonda da kurulmalı: " +
+                        "A, C'yi yok sayıyorsa C de A'yı yok saymalı."
+            ))
+            addView(filterList)
+            addView(applyFilterButton)
+            addView(clearFilterButton)
+
+            addView(sectionTitle("Cihaz isimleri"))
+            addView(hintText(
+                "Yazdığın isim hemen kaydedilir ve yalnız bu telefonda geçerlidir. " +
+                        "Boşaltırsan isim silinir."
+            ))
+            addView(aliasList)
 
             addView(sectionTitle("Komşular"))
             addView(neighborsText)
@@ -204,6 +239,14 @@ class MainActivity : ComponentActivity() {
             addView(receivedText)
         }
 
+        /*
+         * Ağ henüz kimseyi görmeden de kendi isim kutumuz ve
+         * daha önce isim verilen cihazlar görünsün.
+         */
+        knownDevices.addAll(aliasBook.namedIds())
+        knownDevices.remove(meshNode.myId)
+        rebuildDeviceRows(knownDevices.toList())
+
         return ScrollView(this).apply { addView(content) }
     }
 
@@ -212,6 +255,11 @@ class MainActivity : ComponentActivity() {
         textSize = 16f
         setTypeface(typeface, Typeface.BOLD)
         setPadding(0, 40, 0, 8)
+    }
+
+    private fun hintText(hint: String) = TextView(this).apply {
+        text = hint
+        textSize = 12f
     }
 
     private fun monospaceText() = TextView(this).apply {
@@ -231,17 +279,24 @@ class MainActivity : ComponentActivity() {
             startMeshNetwork()
         }
 
+        rememberDevices(snapshot)
+        updateDeviceRows(snapshot)
+
         val filter = currentConfig.ignoredNodeIds
-            .joinToString(", ") { Packet.idToHex(it) }
+            .sortedWith(knownDevices.comparator())
+            .joinToString(", ") { aliasBook.label(it) }
             .ifEmpty { "yok" }
 
         headerText.text =
-            "Benim ID'm: ${Packet.idToHex(snapshot.myId)}\n" +
+            "Ben: ${aliasBook.label(snapshot.myId)}\n" +
                     "Ağ: ${if (snapshot.running) "çalışıyor" else "durdu"}   " +
                     "Filtre: $filter"
 
-        updateDestinations(snapshot.knownDestinations)
         sendButton.isEnabled = snapshot.running
+
+        val unapplied = pendingIgnored != currentConfig.ignoredNodeIds
+        applyFilterButton.text =
+            if (unapplied) "Filtreyi uygula (değişiklik var)" else "Filtreyi uygula"
 
         val now = SystemClock.elapsedRealtime()
 
@@ -249,13 +304,13 @@ class MainActivity : ComponentActivity() {
             .joinToString("\n") { n ->
                 val rssi = n.rssi?.let { "$it dBm" } ?: "–"
                 val hello = n.lastHelloAt?.let { "${secondsAgo(now, it)} sn önce" } ?: "–"
-                "${Packet.idToHex(n.nodeId)}  ${n.state}  RSSI $rssi  HELLO $hello"
+                "${aliasBook.label(n.nodeId)}  ${n.state}  RSSI $rssi  HELLO $hello"
             }
             .ifEmpty { "(komşu yok)" }
 
         routesText.text = snapshot.routes
             .joinToString("\n") { r ->
-                "${Packet.idToHex(r.destination)} -> ${Packet.idToHex(r.nextHop)} " +
+                "${aliasBook.label(r.destination)} -> ${aliasBook.label(r.nextHop)} " +
                         "üzerinden, ${r.hopCount} atlama (${secondsAgo(now, r.updateAt)} sn önce)"
             }
             .ifEmpty { "(yol yok)" }
@@ -264,7 +319,7 @@ class MainActivity : ComponentActivity() {
             .sortedByDescending { it.sentAt }
             .take(10)
             .joinToString("\n") { m ->
-                "-> ${Packet.idToHex(m.destination)}: \"${m.text}\"  ${statusText(m.status)}"
+                "-> ${aliasBook.label(m.destination)}: \"${m.text}\"  ${statusText(m.status)}"
             }
             .ifEmpty { "(gönderilen mesaj yok)" }
 
@@ -273,34 +328,112 @@ class MainActivity : ComponentActivity() {
             .take(10)
             .joinToString("\n") { m ->
                 val via = if (m.hopCount == 0) "doğrudan" else "${m.hopCount} aktarımla"
-                "<- ${Packet.idToHex(m.source)}: \"${m.text}\"  ($via, " +
+                "<- ${aliasBook.label(m.source)}: \"${m.text}\"  ($via, " +
                         "${secondsAgo(now, m.receivedAt)} sn önce)"
             }
             .ifEmpty { "(gelen mesaj yok)" }
     }
 
+    // Ağda görülen bütün cihaz ID'lerini listeye ekler.
+    private fun rememberDevices(snapshot: MeshSnapshot) {
+        knownDevices.addAll(snapshot.neighbors.map { it.nodeId })
+        knownDevices.addAll(snapshot.knownDestinations)
+        knownDevices.addAll(snapshot.routes.map { it.destination })
+        knownDevices.addAll(snapshot.received.map { it.source })
+        knownDevices.addAll(currentConfig.ignoredNodeIds)
+        knownDevices.addAll(aliasBook.namedIds())
+        knownDevices.remove(snapshot.myId)
+    }
+
     /*
-     * Açılır listeyi günceller. Liste değişmediyse dokunmaz;
-     * değiştiyse kullanıcının seçtiği hedefi korumaya çalışır.
+     * Hedef ve filtre satırlarını günceller.
+     *
+     * Satırlar yalnız cihaz listesi değişince yeniden kurulur;
+     * yoksa her saniye kurulan satırlar kullanıcının dokunuşunu bozardı.
+     * Durum yazıları her saniye yenilenir.
      */
-    private fun updateDestinations(ids: List<Int>) {
+    private fun updateDeviceRows(snapshot: MeshSnapshot) {
 
-        if (ids == destinationIds) {
-            return
+        val devices = knownDevices.toList()
+
+        if (devices != renderedDevices) {
+            rebuildDeviceRows(devices)
         }
 
-        val selectedId = destinationIds
-            .getOrNull(destinationSpinner.selectedItemPosition)
-
-        destinationIds = ids
-        destinationAdapter.clear()
-        destinationAdapter.addAll(ids.map { Packet.idToHex(it) })
-        destinationAdapter.notifyDataSetChanged()
-
-        val index = selectedId?.let { ids.indexOf(it) } ?: -1
-        if (index >= 0) {
-            destinationSpinner.setSelection(index)
+        for (id in devices) {
+            targetButtons[id]?.text = "${aliasBook.label(id)}  (${deviceStatus(id, snapshot)})"
+            filterBoxes[id]?.text = aliasBook.label(id)
         }
+    }
+
+    private fun rebuildDeviceRows(devices: List<Int>) {
+
+        renderedDevices = devices
+        targetList.removeAllViews()
+        filterList.removeAllViews()
+        aliasList.removeAllViews()
+        targetButtons.clear()
+        filterBoxes.clear()
+
+        // İlk satır bu telefonun kendisi.
+        for (id in listOf(meshNode.myId) + devices) {
+            aliasList.addView(aliasInput(id))
+        }
+
+        for (id in devices) {
+
+            val radio = RadioButton(this).apply {
+                typeface = Typeface.MONOSPACE
+                isChecked = id == selectedTarget
+                setOnClickListener { selectTarget(id) }
+            }
+            targetButtons[id] = radio
+            targetList.addView(radio)
+
+            val box = CheckBox(this).apply {
+                typeface = Typeface.MONOSPACE
+                isChecked = id in pendingIgnored
+                setOnClickListener {
+                    if (isChecked) pendingIgnored.add(id) else pendingIgnored.remove(id)
+                }
+            }
+            filterBoxes[id] = box
+            filterList.addView(box)
+        }
+    }
+
+    private fun aliasInput(id: Int) = EditText(this).apply {
+        val hex = Packet.idToHex(id)
+        hint = if (id == meshNode.myId) "$hex (bu telefon) için isim" else "$hex için isim"
+        setText(aliasBook.aliasOf(id) ?: "")
+        doAfterTextChanged { aliasBook.set(id, it?.toString() ?: "") }
+    }
+
+    // Radyo düğmeleri ayrı satırlarda olduğu için tek seçimi elle sağlıyoruz.
+    private fun selectTarget(id: Int) {
+        selectedTarget = id
+        for ((otherId, button) in targetButtons) {
+            button.isChecked = otherId == id
+        }
+    }
+
+    private fun deviceStatus(id: Int, snapshot: MeshSnapshot): String {
+
+        if (id in currentConfig.ignoredNodeIds) {
+            return "yok sayılıyor"
+        }
+
+        val neighbor = snapshot.neighbors.firstOrNull { it.nodeId == id }
+        if (neighbor != null) {
+            return neighbor.state.name
+        }
+
+        val route = snapshot.routes.firstOrNull { it.destination == id }
+        if (route != null) {
+            return "${route.hopCount} atlama, ${aliasBook.label(route.nextHop)} üzerinden"
+        }
+
+        return "görünmüyor"
     }
 
     private fun updateByteCount() {
@@ -320,23 +453,13 @@ class MainActivity : ComponentActivity() {
 
     private fun sendMessage() {
 
-        val myId = meshNode.myId
-        val manual = manualIdInput.text.toString().trim()
-
         /*
-         * Elle ID girildiyse o kullanılır (menzil dışındaki
-         * bir cihaza göndermek için). Girilmediyse listeden seçilen.
+         * Yok sayılan bir cihaz da hedef olabilir: çok atlamalı testte
+         * A, C'yi yok sayar ama C'ye B üzerinden mesaj gönderir.
          */
-        val destination = if (manual.isNotEmpty()) {
-            InputRules.parseNodeId(manual, myId) ?: run {
-                toast("Geçersiz ID: 8 hex karakter, 00000000/FFFFFFFF ve kendi ID'n olamaz")
-                return
-            }
-        } else {
-            destinationIds.getOrNull(destinationSpinner.selectedItemPosition) ?: run {
-                toast("Hedef yok: listeden seç veya ID'yi elle gir")
-                return
-            }
+        val destination = selectedTarget ?: run {
+            toast("Önce listeden bir hedef seç")
+            return
         }
 
         val text = messageInput.text.toString()
@@ -347,16 +470,24 @@ class MainActivity : ComponentActivity() {
         }
 
         meshNode.sendMessage(destination, text)
-        toast("${Packet.idToHex(destination)} hedefine gönderildi")
+        toast("${aliasBook.label(destination)} hedefine gönderildi")
     }
 
     private fun applyFilter() {
 
-        val ignored = InputRules.parseNodeIdList(
-            filterInput.text.toString(),
-            meshNode.myId
-        ) ?: run {
-            toast("Filtrede geçersiz ID var: her biri 8 hex karakter olmalı")
+        val ignored = pendingIgnored.toSet()
+        val running = latestSnapshot?.running == true
+
+        if (ignored == currentConfig.ignoredNodeIds && running) {
+            toast("Filtre zaten uygulanmış")
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val waitMs = MIN_RESTART_INTERVAL_MS - (now - lastRestartAt)
+
+        if (lastRestartAt != 0L && waitMs > 0) {
+            toast("Çok sık yeniden başlatma: ${waitMs / 1000 + 1} sn sonra tekrar dene")
             return
         }
 
@@ -367,7 +498,7 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val running = latestSnapshot?.running == true
+        lastRestartAt = now
 
         if (running) {
             // Ağ durunca onSnapshot yeni ayarla yeniden başlatır.
@@ -376,6 +507,29 @@ class MainActivity : ComponentActivity() {
             toast("Ağ yeni filtreyle yeniden başlatılıyor")
         } else {
             startMeshNetwork()
+        }
+    }
+
+    // --- İsimlerin saklanması ---
+
+    private fun loadAliases(): AliasBook {
+
+        val prefs = getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
+        val initial = mutableMapOf<Int, String>()
+
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith(ALIAS_KEY_PREFIX) || value !is String) continue
+
+            val hex = key.removePrefix(ALIAS_KEY_PREFIX)
+            val id = hex.toLongOrNull(16)?.toInt() ?: continue
+            initial[id] = value
+        }
+
+        return AliasBook(initial) { id, alias ->
+            val key = ALIAS_KEY_PREFIX + Packet.idToHex(id)
+            val editor = prefs.edit()
+            if (alias == null) editor.remove(key) else editor.putString(key, alias)
+            editor.apply()
         }
     }
 
@@ -419,5 +573,14 @@ class MainActivity : ComponentActivity() {
 
     private fun startMeshNetwork() {
         meshNode.start(currentConfig)
+    }
+
+    companion object {
+
+        // İki yeniden başlatma arasındaki en kısa süre.
+        private const val MIN_RESTART_INTERVAL_MS = 10_000L
+
+        private const val ALIAS_PREFS = "test_screen_aliases"
+        private const val ALIAS_KEY_PREFIX = "alias_"
     }
 }
