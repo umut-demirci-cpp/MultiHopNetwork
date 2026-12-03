@@ -9,6 +9,8 @@ import android.util.Log
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import android.widget.Button
+import android.widget.LinearLayout
 
 class MainActivity : ComponentActivity() {
 
@@ -22,6 +24,12 @@ class MainActivity : ComponentActivity() {
 
     // Geçici ağ durum ekranı.
     private lateinit var statusText: TextView
+
+    // Test mesajı gönderme butonu.
+    private lateinit var sendButton: Button
+
+    // MeshNode'dan alınan en güncel ağ durumu.
+    private var latestSnapshot: MeshSnapshot? = null
 
     /*
      * Bluetooth izinlerinin sonucunu dinler.
@@ -63,29 +71,86 @@ class MainActivity : ComponentActivity() {
             text = "Node ID: ${meshNode.myId}\nWaiting..."
         }
 
-        setContentView(statusText)
+
+        /*
+         * Test mesajı göndermek için geçici buton.
+         *
+         * Bilinen bir hedef bulunana kadar
+         * buton devre dışı kalacak.
+         */
+        sendButton = Button(this).apply {
+
+            text = "Send Test Message"
+
+            isEnabled = false
+
+            setOnClickListener {
+
+                // Bilinen ilk hedef cihazı seç.
+                val destination = latestSnapshot
+                    ?.knownDestinations
+                    ?.firstOrNull()
+
+                if (destination != null) {
+
+                    // Test mesajını MeshNode üzerinden gönder.
+                    meshNode.sendMessage(
+                        destination,
+                        "Hello from ${meshNode.myId}"
+                    )
+                }
+            }
+        }
+
+        // Geçici ekranın dikey yerleşimini oluştur.
+        val layout = LinearLayout(this).apply {
+
+            orientation = LinearLayout.VERTICAL
+
+            addView(statusText)
+
+            addView(sendButton)
+        }
+
+        // Hazırlanan ekranı göster.
+        setContentView(layout)
+
+
 
         // MeshNode tarafından gönderilen ağ durumunu dinle.
         meshNode.observe { snapshot ->
 
+            // En güncel ağ durumunu sakla.
+            latestSnapshot = snapshot
+
+            // Ağ çalışıyorsa ve bilinen hedef varsa
+            // mesaj gönderme butonunu etkinleştir.
+            sendButton.isEnabled =
+                snapshot.running &&
+                        snapshot.knownDestinations.isNotEmpty()
+
+            // Güncel ağ bilgilerini ekrana yazdır.
             statusText.text = """
-                Multi-Hop Network
+        Multi-Hop Network
 
-                Node ID: ${snapshot.myId}
+        Node ID: ${snapshot.myId}
 
-                Running: ${snapshot.running}
+        Running: ${snapshot.running}
 
-                Neighbors: ${snapshot.neighbors.size}
+        Neighbors: ${snapshot.neighbors.size}
 
-                Routes: ${snapshot.routes.size}
+        Routes: ${snapshot.routes.size}
 
-                Known destinations: ${snapshot.knownDestinations.size}
+        Known destinations: ${snapshot.knownDestinations.size}
 
-                Outgoing messages: ${snapshot.outgoing.size}
+        Outgoing messages: ${snapshot.outgoing.size}
 
-                Received messages: ${snapshot.received.size}
-            """.trimIndent()
+        Received messages: ${snapshot.received.size}
+    """.trimIndent()
         }
+
+        // Bluetooth izinlerini kontrol et.
+        requestBluetoothPermissions()
 
         // Bluetooth izinlerini kontrol et.
         requestBluetoothPermissions()
