@@ -1,6 +1,7 @@
 package com.bil499.multihopnetwork
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
@@ -20,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.widget.doAfterTextChanged
 import com.bil499.multihopnetwork.forwarding.DeliveryStatus
 import com.bil499.multihopnetwork.protocol.Packet
+import com.bil499.multihopnetwork.ui.AliasBook
 import com.bil499.multihopnetwork.ui.InputRules
 
 /*
@@ -28,6 +30,7 @@ import com.bil499.multihopnetwork.ui.InputRules
  * Fiziksel testlerde kullanılır; asıl UI hazır olunca kaldırılacak.
  *
  * - Görülen her cihaz listede kalır; hedef listeden seçilir
+ * - Cihazlara elle isim verilir; isimler bu telefonda saklanır
  * - Demo filtresi tik kutularıyla: aynı odadaki cihazlarla çok atlamalı
  *   zincir kurmak için belirli cihazları yok sayma (iki tarafta da kurulmalı)
  * - Komşular, yollar, giden ve gelen mesajların okunabilir listesi
@@ -42,7 +45,11 @@ class MainActivity : ComponentActivity() {
      */
     private lateinit var meshNode: MeshNode
 
+    // Cihazlara elle verilen isimler. Telefonda saklanır.
+    private lateinit var aliasBook: AliasBook
+
     private lateinit var headerText: TextView
+    private lateinit var aliasList: LinearLayout
     private lateinit var targetList: LinearLayout
     private lateinit var filterList: LinearLayout
     private lateinit var applyFilterButton: Button
@@ -119,6 +126,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         meshNode = MeshNode(this)
+        aliasBook = loadAliases()
 
         setContentView(buildLayout())
 
@@ -140,7 +148,7 @@ class MainActivity : ComponentActivity() {
         headerText = TextView(this).apply {
             textSize = 18f
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            text = "Benim ID'm: ${Packet.idToHex(meshNode.myId)}\nBaşlatılıyor..."
+            text = "Ben: ${aliasBook.label(meshNode.myId)}\nBaşlatılıyor..."
         }
 
         targetList = LinearLayout(this).apply {
@@ -148,6 +156,10 @@ class MainActivity : ComponentActivity() {
         }
 
         filterList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        aliasList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
 
@@ -207,6 +219,13 @@ class MainActivity : ComponentActivity() {
             addView(applyFilterButton)
             addView(clearFilterButton)
 
+            addView(sectionTitle("Cihaz isimleri"))
+            addView(hintText(
+                "Yazdığın isim hemen kaydedilir ve yalnız bu telefonda geçerlidir. " +
+                        "Boşaltırsan isim silinir."
+            ))
+            addView(aliasList)
+
             addView(sectionTitle("Komşular"))
             addView(neighborsText)
 
@@ -219,6 +238,14 @@ class MainActivity : ComponentActivity() {
             addView(sectionTitle("Gelen mesajlar"))
             addView(receivedText)
         }
+
+        /*
+         * Ağ henüz kimseyi görmeden de kendi isim kutumuz ve
+         * daha önce isim verilen cihazlar görünsün.
+         */
+        knownDevices.addAll(aliasBook.namedIds())
+        knownDevices.remove(meshNode.myId)
+        rebuildDeviceRows(knownDevices.toList())
 
         return ScrollView(this).apply { addView(content) }
     }
@@ -257,11 +284,11 @@ class MainActivity : ComponentActivity() {
 
         val filter = currentConfig.ignoredNodeIds
             .sortedWith(knownDevices.comparator())
-            .joinToString(", ") { Packet.idToHex(it) }
+            .joinToString(", ") { aliasBook.label(it) }
             .ifEmpty { "yok" }
 
         headerText.text =
-            "Benim ID'm: ${Packet.idToHex(snapshot.myId)}\n" +
+            "Ben: ${aliasBook.label(snapshot.myId)}\n" +
                     "Ağ: ${if (snapshot.running) "çalışıyor" else "durdu"}   " +
                     "Filtre: $filter"
 
@@ -277,13 +304,13 @@ class MainActivity : ComponentActivity() {
             .joinToString("\n") { n ->
                 val rssi = n.rssi?.let { "$it dBm" } ?: "–"
                 val hello = n.lastHelloAt?.let { "${secondsAgo(now, it)} sn önce" } ?: "–"
-                "${Packet.idToHex(n.nodeId)}  ${n.state}  RSSI $rssi  HELLO $hello"
+                "${aliasBook.label(n.nodeId)}  ${n.state}  RSSI $rssi  HELLO $hello"
             }
             .ifEmpty { "(komşu yok)" }
 
         routesText.text = snapshot.routes
             .joinToString("\n") { r ->
-                "${Packet.idToHex(r.destination)} -> ${Packet.idToHex(r.nextHop)} " +
+                "${aliasBook.label(r.destination)} -> ${aliasBook.label(r.nextHop)} " +
                         "üzerinden, ${r.hopCount} atlama (${secondsAgo(now, r.updateAt)} sn önce)"
             }
             .ifEmpty { "(yol yok)" }
@@ -292,7 +319,7 @@ class MainActivity : ComponentActivity() {
             .sortedByDescending { it.sentAt }
             .take(10)
             .joinToString("\n") { m ->
-                "-> ${Packet.idToHex(m.destination)}: \"${m.text}\"  ${statusText(m.status)}"
+                "-> ${aliasBook.label(m.destination)}: \"${m.text}\"  ${statusText(m.status)}"
             }
             .ifEmpty { "(gönderilen mesaj yok)" }
 
@@ -301,7 +328,7 @@ class MainActivity : ComponentActivity() {
             .take(10)
             .joinToString("\n") { m ->
                 val via = if (m.hopCount == 0) "doğrudan" else "${m.hopCount} aktarımla"
-                "<- ${Packet.idToHex(m.source)}: \"${m.text}\"  ($via, " +
+                "<- ${aliasBook.label(m.source)}: \"${m.text}\"  ($via, " +
                         "${secondsAgo(now, m.receivedAt)} sn önce)"
             }
             .ifEmpty { "(gelen mesaj yok)" }
@@ -314,6 +341,7 @@ class MainActivity : ComponentActivity() {
         knownDevices.addAll(snapshot.routes.map { it.destination })
         knownDevices.addAll(snapshot.received.map { it.source })
         knownDevices.addAll(currentConfig.ignoredNodeIds)
+        knownDevices.addAll(aliasBook.namedIds())
         knownDevices.remove(snapshot.myId)
     }
 
@@ -333,9 +361,8 @@ class MainActivity : ComponentActivity() {
         }
 
         for (id in devices) {
-            val label = "${Packet.idToHex(id)}  (${deviceStatus(id, snapshot)})"
-            targetButtons[id]?.text = label
-            filterBoxes[id]?.text = Packet.idToHex(id)
+            targetButtons[id]?.text = "${aliasBook.label(id)}  (${deviceStatus(id, snapshot)})"
+            filterBoxes[id]?.text = aliasBook.label(id)
         }
     }
 
@@ -344,8 +371,14 @@ class MainActivity : ComponentActivity() {
         renderedDevices = devices
         targetList.removeAllViews()
         filterList.removeAllViews()
+        aliasList.removeAllViews()
         targetButtons.clear()
         filterBoxes.clear()
+
+        // İlk satır bu telefonun kendisi.
+        for (id in listOf(meshNode.myId) + devices) {
+            aliasList.addView(aliasInput(id))
+        }
 
         for (id in devices) {
 
@@ -369,6 +402,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun aliasInput(id: Int) = EditText(this).apply {
+        val hex = Packet.idToHex(id)
+        hint = if (id == meshNode.myId) "$hex (bu telefon) için isim" else "$hex için isim"
+        setText(aliasBook.aliasOf(id) ?: "")
+        doAfterTextChanged { aliasBook.set(id, it?.toString() ?: "") }
+    }
+
     // Radyo düğmeleri ayrı satırlarda olduğu için tek seçimi elle sağlıyoruz.
     private fun selectTarget(id: Int) {
         selectedTarget = id
@@ -390,7 +430,7 @@ class MainActivity : ComponentActivity() {
 
         val route = snapshot.routes.firstOrNull { it.destination == id }
         if (route != null) {
-            return "${route.hopCount} atlama, ${Packet.idToHex(route.nextHop)} üzerinden"
+            return "${route.hopCount} atlama, ${aliasBook.label(route.nextHop)} üzerinden"
         }
 
         return "görünmüyor"
@@ -430,7 +470,7 @@ class MainActivity : ComponentActivity() {
         }
 
         meshNode.sendMessage(destination, text)
-        toast("${Packet.idToHex(destination)} hedefine gönderildi")
+        toast("${aliasBook.label(destination)} hedefine gönderildi")
     }
 
     private fun applyFilter() {
@@ -467,6 +507,29 @@ class MainActivity : ComponentActivity() {
             toast("Ağ yeni filtreyle yeniden başlatılıyor")
         } else {
             startMeshNetwork()
+        }
+    }
+
+    // --- İsimlerin saklanması ---
+
+    private fun loadAliases(): AliasBook {
+
+        val prefs = getSharedPreferences(ALIAS_PREFS, Context.MODE_PRIVATE)
+        val initial = mutableMapOf<Int, String>()
+
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith(ALIAS_KEY_PREFIX) || value !is String) continue
+
+            val hex = key.removePrefix(ALIAS_KEY_PREFIX)
+            val id = hex.toLongOrNull(16)?.toInt() ?: continue
+            initial[id] = value
+        }
+
+        return AliasBook(initial) { id, alias ->
+            val key = ALIAS_KEY_PREFIX + Packet.idToHex(id)
+            val editor = prefs.edit()
+            if (alias == null) editor.remove(key) else editor.putString(key, alias)
+            editor.apply()
         }
     }
 
@@ -516,5 +579,8 @@ class MainActivity : ComponentActivity() {
 
         // İki yeniden başlatma arasındaki en kısa süre.
         private const val MIN_RESTART_INTERVAL_MS = 10_000L
+
+        private const val ALIAS_PREFS = "test_screen_aliases"
+        private const val ALIAS_KEY_PREFIX = "alias_"
     }
 }
