@@ -281,7 +281,7 @@ class AndroidBleTransport(
      * Scan Response:
      * Aynı Service UUID altında 4 byte Node ID taşır.
      */
-    fun startAdvertising(nodeId: Int) {
+    override fun startAdvertising(nodeId: Int) {
 
         // Node ID'yi Big Endian olarak 4 byte'a dönüştür.
         val nodeIdBytes = ByteBuffer

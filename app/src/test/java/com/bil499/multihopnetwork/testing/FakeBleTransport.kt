@@ -62,6 +62,7 @@ class FakeBleTransport : BleTransport {
 
     // Eski (deprecated) üyeler: üst katmanlar kullanmaz.
     override fun startAdvertising() {}
+    override fun startAdvertising(nodeId: Int) {}
     override var onDeviceFoundWithRssi: ((BluetoothDevice, Int) -> Unit)? = null
     override fun connect(device: BluetoothDevice) {}
     override fun disconnect() {}

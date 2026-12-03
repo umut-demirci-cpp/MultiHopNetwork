@@ -11,6 +11,12 @@ interface BleTransport {
     fun startAdvertising()
 
     /*
+    * Cihazın kendi Node ID bilgisini
+    * Scan Response içerisinde yayınlar.
+    */
+    fun startAdvertising(nodeId: Int)
+
+    /*
      * BLE yayınını durdurur.
      */
     fun stopAdvertising()
