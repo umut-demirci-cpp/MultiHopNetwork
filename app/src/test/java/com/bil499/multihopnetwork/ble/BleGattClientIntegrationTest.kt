@@ -23,6 +23,7 @@ import java.util.UUID
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import android.bluetooth.BluetoothStatusCodes
+import java.util.concurrent.FutureTask
 
 @Suppress("DEPRECATION")
 class BleGattClientIntegrationTest {
@@ -823,6 +824,94 @@ class BleGattClientIntegrationTest {
         )
 
         assertEquals(0, clock.pendingTaskCount)
+
+        verify(b.gatt, never()).close()
+    }
+
+    @Test
+    fun mutatingOperations_rejectNonNetworkThread() {
+
+        val b = peer("B")
+
+        val task = FutureTask<List<Throwable?>> {
+
+            val operations = listOf<() -> Unit>(
+                { client.connect(b.device) },
+                { client.sendBytesTo("B", byteArrayOf(1)) },
+                { client.sendBytes(byteArrayOf(1)) },
+                { client.disconnect("B") },
+                { client.disconnect() }
+            )
+
+            operations.map { operation ->
+                runCatching {
+                    operation()
+                }.exceptionOrNull()
+            }
+        }
+
+        Thread(task, "WrongNetworkThread").apply {
+            isDaemon = true
+            start()
+        }
+
+        val errors = task.get(5L, TimeUnit.SECONDS)
+
+        assertEquals(5, errors.size)
+
+        errors.forEach { error ->
+            assertTrue(error is IllegalStateException)
+        }
+
+        // Wrong-thread calls must not change BLE state.
+        assertTrue(starts.isEmpty())
+        assertTrue(states.isEmpty())
+
+        assertEquals(
+            BleConnectionState.DISCONNECTED,
+            client.connectionState
+        )
+
+        // The correct network thread must still work.
+        connect(b)
+        ready(b)
+
+        assertEquals(listOf("B"), starts)
+
+        assertEquals(
+            BleConnectionState.READY,
+            lastState(b)
+        )
+    }
+
+    @Test
+    fun readOnlyOperations_areAvailableFromOtherThreads() {
+
+        val b = peer("B")
+
+        connect(b)
+        ready(b, mtu = 247)
+
+        val task = FutureTask<Pair<BleConnectionState, Int?>> {
+
+            client.connectionState to
+                    client.getMaxWriteSize("B")
+        }
+
+        Thread(task, "ExternalReaderThread").apply {
+            isDaemon = true
+            start()
+        }
+
+        val (state, maxWriteSize) =
+            task.get(5L, TimeUnit.SECONDS)
+
+        assertEquals(
+            BleConnectionState.READY,
+            state
+        )
+
+        assertEquals(244, maxWriteSize)
 
         verify(b.gatt, never()).close()
     }

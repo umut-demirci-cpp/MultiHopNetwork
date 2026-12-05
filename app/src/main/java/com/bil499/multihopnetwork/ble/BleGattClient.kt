@@ -26,6 +26,21 @@ class BleGattClient(
     private val executor: ScheduledExecutorService
 ) {
 
+    // The client is created on the MeshNode network thread.
+    private val networkThread = Thread.currentThread()
+
+    /**
+     * Ensures that mutable BLE state is accessed only
+     * from the owning network thread.
+     */
+    private fun checkNetworkThread() {
+        check(Thread.currentThread() === networkThread) {
+            "BleGattClient must be accessed from its network thread. " +
+                    "Expected: ${networkThread.name}, " +
+                    "Actual: ${Thread.currentThread().name}"
+        }
+    }
+
     /*
      * Tek bir BLE cihazına ait GATT bağlantı bilgilerini tutar.
      *
@@ -117,11 +132,24 @@ class BleGattClient(
             connections.values.firstOrNull { it.gatt === gatt }
         }
 
+
     private fun postGattEvent(action: () -> Unit) {
+
         try {
-            executor.execute { action() }
+
+            executor.execute {
+
+                checkNetworkThread()
+
+                action()
+            }
+
         } catch (e: RejectedExecutionException) {
-            Log.d("MultiHopBLE", "GATT event ignored: network executor closed")
+
+            Log.d(
+                "MultiHopBLE",
+                "GATT event ignored: network executor closed"
+            )
         }
     }
 
@@ -216,6 +244,7 @@ class BleGattClient(
     * true  = bağlantı kuruldu
     * false = bağlantı kesildi veya kurulamadı
     */
+    @Volatile
     var onConnectionChanged: ((Boolean) -> Unit)? = null
 
     /*
@@ -230,6 +259,7 @@ class BleGattClient(
      * Neighbor Discovery bu callback sayesinde
      * hangi komşunun durumunun değiştiğini anlayabilir.
      */
+    @Volatile
     var onPeerStateChanged:
             ((String, BleConnectionState) -> Unit)? = null
 
@@ -237,11 +267,13 @@ class BleGattClient(
     * BLE bağlantısının ayrıntılı durumunu
     * diğer modüllere bildirmek için kullanılır.
     */
+    @Volatile
     var onStateChanged: ((BleConnectionState) -> Unit)? = null
 
     /*
      * Bağlantının mevcut durumunu saklar.
      */
+    @Volatile
     var connectionState = BleConnectionState.DISCONNECTED
         private set
 
@@ -417,6 +449,8 @@ class BleGattClient(
 
     /** Enqueue once; the network executor owns scheduler state. */
     fun connect(device: BluetoothDevice) {
+        checkNetworkThread()
+
         val address = device.address
         val existing = synchronized(connectionsLock) { connections[address] }
         if (existing != null) {
@@ -501,6 +535,7 @@ class BleGattClient(
      * GATT bağlantısına mesaj gönderilir.
      */
     fun sendBytes(data: ByteArray) {
+        checkNetworkThread()
 
         val gatt = bluetoothGatt
 
@@ -581,6 +616,7 @@ class BleGattClient(
         deviceAddress: String,
         data: ByteArray
     ): Boolean {
+        checkNetworkThread()
 
         // Boş veri gönderilmesini engelle.
         if (data.isEmpty()) {
@@ -1013,6 +1049,8 @@ class BleGattClient(
      * kuyrukları korunur.
      */
     fun disconnect(deviceAddress: String) {
+        checkNetworkThread()
+
         if (scheduler.cancelPending(deviceAddress)) {
             queuedDevices.remove(deviceAddress)
             refreshOverallState()
@@ -1025,6 +1063,8 @@ class BleGattClient(
 
     /** Cancel all queued attempts before closing connections. */
     fun disconnect() {
+        checkNetworkThread()
+
         val queuedAddresses = queuedDevices.keys.toList()
         scheduler.reset()
         queuedDevices.clear()

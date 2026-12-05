@@ -108,8 +108,9 @@ class AndroidBleTransport(
      * Bu callback ileride Neighbor Discovery
      * modülünün kullanacağı giriş noktasıdır.
      */
-        override var onPeerDiscovered:
-                ((String, Int, Int) -> Unit)? = null
+    @Volatile
+    override var onPeerDiscovered:
+            ((String, Int, Int) -> Unit)? = null
 
     /*
      * BLE advertising işleminin sonucunu takip eden callback.
@@ -131,6 +132,7 @@ class AndroidBleTransport(
      *
      * Eski onBytesReceived callback'i korunur.
      */
+    @Volatile
     override var onBytesReceivedFromPeer:
             ((String, ByteArray) -> Unit)? = null
 

@@ -356,6 +356,7 @@ class MeshNode(context: Context) {
      * Ağ kapanıyorsa veya executor artık
      * kullanılmıyorsa yeni işlem başlatılmaz.
      */
+
     private fun postBleEvent(
         executor: ScheduledExecutorService,
         action: () -> Unit
@@ -366,10 +367,8 @@ class MeshNode(context: Context) {
         }
 
         try {
-
             executor.execute {
 
-                // İşlem sırası geldiğinde tekrar kontrol et.
                 if (!stopping && networkExecutor === executor) {
                     action()
                 }
@@ -392,6 +391,7 @@ class MeshNode(context: Context) {
      * Bu nedenle bütün işlemleri ortak network executor
      * üzerinden gerçekleştiriyoruz.
      */
+
     private fun attachBleCallbacks(
         bleTransport: AndroidBleTransport,
         neighbors: NeighborManager,
@@ -399,14 +399,10 @@ class MeshNode(context: Context) {
         executor: ScheduledExecutorService
     ) {
 
-        /*
-         * Yeni bir BLE cihazı keşfedildiğinde
-         * bilgileri Neighbor Discovery'ye aktar.
-         */
+        // Scan callbacks may arrive from Android threads.
         bleTransport.onPeerDiscovered = { address, rssi, nodeId ->
 
             postBleEvent(executor) {
-
                 neighbors.onPeerDiscovered(
                     address,
                     rssi,
@@ -415,14 +411,11 @@ class MeshNode(context: Context) {
             }
         }
 
-        /*
-         * Bir cihazın bağlantı durumu değiştiğinde
-         * Neighbor Discovery'ye haber ver.
-         */
+        // BleGattClient already dispatches connection events
+        // on the network executor.
         bleTransport.onPeerStateChanged = { address, state ->
 
-            executor.execute {
-
+            if (!stopping && networkExecutor === executor) {
                 neighbors.onPeerStateChanged(
                     address,
                     state
@@ -430,17 +423,12 @@ class MeshNode(context: Context) {
             }
         }
 
-        /*
-         * BLE üzerinden ham ByteArray geldiğinde
-         * veriyi Forwarding modülüne aktar.
-         */
+        // Incoming GATT data may arrive from another thread.
         bleTransport.onBytesReceivedFromPeer = { address, data ->
 
-            // Thread'ler arasında aktarılacak verinin kopyası.
             val receivedData = data.copyOf()
 
-            executor.execute {
-
+            postBleEvent(executor) {
                 forwarding.onBytesReceived(
                     address,
                     receivedData

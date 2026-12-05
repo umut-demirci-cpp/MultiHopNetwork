@@ -17,27 +17,10 @@ import android.bluetooth.BluetoothGatt
 class BleGattServer(
     private val context: Context
 ) {
-    /*
-    * BLE üzerinden yeni bir veri geldiğinde çalışacak callback.
-    *
-    * Gelen veriyi ByteArray olarak diğer modüllere iletir.
-    * BLE katmanı paketin içeriğini yorumlamaz.
-    */
+    @Volatile
     var onBytesReceived: ((ByteArray) -> Unit)? = null
 
-    /*
-     * Gelen BLE verisini, gönderen cihazın
-     * Bluetooth adresiyle birlikte bildirir.
-     *
-     * String:
-     * Mesajı gönderen cihazın BLE adresi.
-     *
-     * ByteArray:
-     * Gelen ham veri.
-     *
-     * Eski onBytesReceived callback'ini koruyoruz.
-     * Böylece diğer modüllerin mevcut kodları bozulmaz.
-     */
+    @Volatile
     var onBytesReceivedFromPeer:
             ((String, ByteArray) -> Unit)? = null
 
@@ -81,6 +64,22 @@ class BleGattServer(
 
     private var activeServerCallback: BluetoothGattServerCallback? = null
 
+    // True only after the GATT service is successfully added.
+    private var serverReady = false
+
+    /**
+     * Checks whether a callback and its GATT server
+     * still belong to the current server session.
+     */
+    private fun isCurrentSession(
+        source: BluetoothGattServerCallback,
+        server: BluetoothGattServer
+    ): Boolean {
+        return synchronized(this) {
+            activeServerCallback === source &&
+                    gattServer === server
+        }
+    }
 
     /*
      * GATT Server üzerinde gerçekleşen olayları takip eder.
@@ -95,8 +94,6 @@ class BleGattServer(
                 status: Int,
                 service: BluetoothGattService
             ) {
-                super.onServiceAdded(status, service)
-
                 if (service.uuid != SERVICE_UUID) {
                     return
                 }
@@ -125,6 +122,7 @@ class BleGattServer(
             * Örneğin tablet "Hello" mesajını gönderdiğinde
             * bu fonksiyon telefon üzerinde çalışacaktır.
             */
+
             override fun onCharacteristicWriteRequest(
                 device: BluetoothDevice,
                 requestId: Int,
@@ -134,46 +132,38 @@ class BleGattServer(
                 offset: Int,
                 value: ByteArray
             ) {
-                val server = synchronized(this@BleGattServer) {
+
+                val (server, ready) = synchronized(this@BleGattServer) {
+
                     if (activeServerCallback !== this) {
                         return
                     }
 
-                    gattServer ?: return
+                    val currentServer = gattServer ?: return
+
+                    currentServer to serverReady
                 }
 
-                super.onCharacteristicWriteRequest(
-                    device,
-                    requestId,
-                    characteristic,
-                    preparedWrite,
-                    responseNeeded,
-                    offset,
-                    value
-                )
-
-                /*
-                 * Şimdilik yalnızca bizim MultiHop characteristic'imize
-                 * yapılan normal yazma isteklerini kabul ediyoruz.
-                 */
                 val validRequest =
-                    characteristic.uuid == CHARACTERISTIC_UUID &&
+                    ready &&
+                            characteristic.uuid == CHARACTERISTIC_UUID &&
                             !preparedWrite &&
                             offset == 0
 
-                val status = if (validRequest) {
-                    BluetoothGatt.GATT_SUCCESS
-                } else {
-                    BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                val status = when {
+
+                    !ready ->
+                        BluetoothGatt.GATT_FAILURE
+
+                    !validRequest ->
+                        BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+
+                    else ->
+                        BluetoothGatt.GATT_SUCCESS
                 }
 
                 if (validRequest) {
 
-                    /*
-                     * Gelen ham byte verisini kopyalıyoruz.
-                     * Böylece BLE callback'inden bağımsız olarak
-                     * diğer modüller bu veriyi kullanabilir.
-                     */
                     val receivedData = value.copyOf()
 
                     Log.d(
@@ -181,70 +171,117 @@ class BleGattServer(
                         "GATT bytes received: ${receivedData.size} bytes"
                     )
 
-                    /*
-                     * Eski Hello testini takip edebilmek için
-                     * mesajı metin olarak da logluyoruz.
-                     *
-                     * Gerçek paketlerde bu metin gösterimi
-                     * kullanılmayacak.
-                     */
-                    val message = receivedData.toString(Charsets.UTF_8)
+                    // Notify the legacy listener only for the current session.
+                    if (isCurrentSession(this, server)) {
 
-                    Log.d(
-                        "MultiHopBLE",
-                        "GATT message received: $message"
-                    )
+                        try {
+                            onBytesReceived?.invoke(
+                                receivedData.copyOf()
+                            )
+                        } catch (e: Exception) {
+                            Log.e(
+                                "MultiHopBLE",
+                                "Legacy receive callback failed",
+                                e
+                            )
+                        }
+                    }
 
-                    /*
-                     * Gelen byte verisini BLE dışındaki
-                     * modüllere bildiriyoruz.
-                     */
-                    onBytesReceived?.invoke(receivedData)
+                    // Check the session again before notifying the peer listener.
+                    if (isCurrentSession(this, server)) {
 
-
-                    // Gelen veriyi gönderen cihazın adresiyle birlikte bildir.
-                    onBytesReceivedFromPeer?.invoke(
-                        device.address,
-                        receivedData
-                    )
-
+                        try {
+                            onBytesReceivedFromPeer?.invoke(
+                                device.address,
+                                receivedData
+                            )
+                        } catch (e: Exception) {
+                            Log.e(
+                                "MultiHopBLE",
+                                "Peer receive callback failed",
+                                e
+                            )
+                        }
+                    }
 
                 } else {
 
-                    Log.e(
+                    Log.w(
                         "MultiHopBLE",
-                        "Unsupported GATT write request"
+                        "Rejected GATT write request: status=$status"
                     )
                 }
 
-                /*
-                 * Client cevap bekliyorsa yazma işleminin
-                 * sonucunu kendisine bildiriyoruz.
-                 */
-                if (responseNeeded) {
-
-                    if (ActivityCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.BLUETOOTH_CONNECT
-                        ) == PackageManager.PERMISSION_GRANTED
-                    ) {
-
-                        server.sendResponse(
-                            device,
-                            requestId,
-                            status,
-                            0,
-                            null
-                        )
-                    } else {
-                        Log.e(
-                            "MultiHopBLE",
-                            "Cannot send GATT response: permission missing"
-                        )
-                    }
+                if (responseNeeded &&
+                    isCurrentSession(this, server)
+                ) {
+                    sendWriteResponse(
+                        server,
+                        device,
+                        requestId,
+                        status
+                    )
                 }
             }
         }
+
+    /**
+     * Sends the result of an incoming GATT write request.
+     */
+    private fun sendWriteResponse(
+        server: BluetoothGattServer,
+        device: BluetoothDevice,
+        requestId: Int,
+        status: Int
+    ) {
+
+        if (ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w(
+                "MultiHopBLE",
+                "Cannot send GATT response: permission missing"
+            )
+
+            return
+        }
+
+        try {
+
+            val sent = server.sendResponse(
+                device,
+                requestId,
+                status,
+                0,
+                null
+            )
+
+            if (!sent) {
+                Log.w(
+                    "MultiHopBLE",
+                    "GATT response could not be sent: requestId=$requestId"
+                )
+            }
+
+        } catch (e: SecurityException) {
+
+            Log.w(
+                "MultiHopBLE",
+                "GATT response permission denied",
+                e
+            )
+
+        } catch (e: Exception) {
+
+            Log.e(
+                "MultiHopBLE",
+                "GATT response failed",
+                e
+            )
+        }
+    }
 
     private fun completeStartup(
         source: BluetoothGattServerCallback,
@@ -262,6 +299,8 @@ class BleGattServer(
             // Complete the startup only once.
             pendingStartupResult = null
 
+            serverReady = success
+
             if (!success) {
                 closeServerLocked()
             }
@@ -273,6 +312,8 @@ class BleGattServer(
     }
 
     private fun closeServerLocked() {
+
+        serverReady = false
 
         activeServerCallback = null
         pendingStartupResult = null
