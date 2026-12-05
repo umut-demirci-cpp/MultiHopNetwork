@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hoppidik ikonu: noktadan noktaya zıplayarak hedefe (sarı) ulaşan mesaj.
+     Bu dosya tools/icon_generator.py ile üretildi; elle düzenlemek yerine üreteci değiştirin. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M35.76,60.16a1.60,1.60 0,1 0,3.20,0a1.60,1.60 0,1 0,-3.20,0ZM37.80,56.35a1.60,1.60 0,1 0,3.20,0a1.60,1.60 0,1 0,-3.20,0ZM40.94,53.33a1.60,1.60 0,1 0,3.20,0a1.60,1.60 0,1 0,-3.20,0ZM45.09,52.49a1.60,1.60 0,1 0,3.20,0a1.60,1.60 0,1 0,-3.20,0ZM54.76,48.16a1.60,1.60 0,1 0,3.20,0a1.60,1.60 0,1 0,-3.20,0ZM56.60,44.64a1.60,1.60 0,1 0,3.20,0a1.60,1.60 0,1 0,-3.20,0ZM59.23,41.79a1.60,1.60 0,1 0,3.20,0a1.60,1.60 0,1 0,-3.20,0ZM62.92,40.45a1.60,1.60 0,1 0,3.20,0a1.60,1.60 0,1 0,-3.20,0ZM29.80,68.00a5.20,5.20 0,1 0,10.40,0a5.20,5.20 0,1 0,-10.40,0ZM48.80,56.00a5.20,5.20 0,1 0,10.40,0a5.20,5.20 0,1 0,-10.40,0ZM66.60,44.00a6.40,6.40 0,1 0,12.80,0a6.40,6.40 0,1 0,-12.80,0Z" />
+</vector>

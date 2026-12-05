@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!--
+        Android 12 ve üstü: uygulama açılırken sistemin gösterdiği açılış ekranı.
+        Ortada uygulama renginde bir daire içinde Hoppidik simgesi;
+        zemin açık temada açık, koyu temada koyu.
+    -->
+    <style name="Theme.MultiHopNetwork" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowSplashScreenBackground">@color/splash_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/ic_launcher_background</item>
+    </style>
+</resources>
