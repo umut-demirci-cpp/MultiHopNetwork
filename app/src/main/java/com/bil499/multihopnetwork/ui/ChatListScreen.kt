@@ -16,6 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +50,7 @@ fun ChatListScreen(
     actions: MeshActions,
     onOpenDebug: () -> Unit,
     topBarTrailing: @Composable () -> Unit = {},
-    header: @Composable () -> Unit = { NetworkBanner(state) }
+    header: @Composable () -> Unit = { NetworkBanner(state, actions) }
 ) {
     var adding by rememberSaveable { mutableStateOf(false) }
 
@@ -112,26 +115,69 @@ fun ChatListScreen(
  * ID'si (kişi eklerken karşı tarafa söylenecek numara).
  */
 @Composable
-fun NetworkBanner(state: MeshUiState) {
+fun NetworkBanner(state: MeshUiState, actions: MeshActions) {
 
     val online = state.devices.count { it.reachable }
 
-    Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-        Text(
-            text = when {
-                !state.running -> "Ağa bağlanılıyor..."
-                online == 0 -> "Yakında kimse yok"
-                else -> "$online kişi çevrimiçi"
-            },
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
+    if (!state.bluetoothOn) {
+        OfflineCard(
+            title = "Bluetooth kapalı",
+            text = "Hoppidik telefonlar arasında Bluetooth ile çalışır. " +
+                    "Açınca ağa kendiliğinden bağlanırsın.",
+            button = "Bluetooth'u aç",
+            onClick = actions.onEnableBluetooth
         )
+    } else if (!state.networkEnabled) {
+        OfflineCard(
+            title = "Ağdan ayrıldın",
+            text = "Şu an mesaj alamaz ve gönderemezsin; başkalarının mesajlarını " +
+                    "da iletmezsin.",
+            button = "Ağa bağlan",
+            onClick = { actions.onSetNetworkEnabled(true) }
+        )
+    }
+
+    // Kart görünüyorsa durum zaten orada yazıyor.
+    val cardShown = !state.bluetoothOn || !state.networkEnabled
+
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+        if (!cardShown) {
+            Text(
+                text = when {
+                    state.offlineReason != null -> state.offlineReason!!
+                    online == 0 -> "Yakında kimse yok"
+                    else -> "$online kişi çevrimiçi"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
         Text(
             text = "Senin ID'n: ${state.myHex}",
             style = MaterialTheme.typography.bodySmall,
             fontFamily = FontFamily.Monospace,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun OfflineCard(title: String, text: String, button: String, onClick: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = onClick) { Text(button) }
+        }
     }
 }
 

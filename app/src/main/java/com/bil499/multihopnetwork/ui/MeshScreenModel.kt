@@ -69,8 +69,20 @@ class MeshScreenModel(
 
     private var appliedFilter = emptySet<Int>()
     private val pendingFilter = mutableSetOf<Int>()
-    private var restartPending = false
     private var lastRestartAt: Long? = null
+
+    // Kullanıcının "Ağa bağlan" anahtarı ve telefonun Bluetooth'u.
+    private var networkEnabled = true
+    private var bluetoothOn = true
+
+    /*
+     * Ağın (yeniden) başlatılması bekleniyor. Ağ kapanırken verilen
+     * start komutunu MeshNode yok sayar; bu yüzden istek, ağın gerçekten
+     * çalıştığı görülene kadar (en fazla birkaç deneme) açık kalır.
+     */
+    private var startPending = false
+    private var startIssued = false
+    private var startAttempts = 0
 
     private data class OutgoingEntry(
         val packetId: Int,
@@ -99,9 +111,29 @@ class MeshScreenModel(
     fun onPermissionsResult(granted: Boolean) {
         permissionsAsked = true
         permissionsGranted = granted
-        if (granted) {
-            network.start(MeshConfig(ignoredNodeIds = appliedFilter))
-        }
+        if (granted) requestStart()
+        syncNetwork()
+        publish()
+    }
+
+    /*
+     * Telefonun Bluetooth'u açıldı / kapandı. Kapanınca ağ durdurulur,
+     * açılınca kendiliğinden yeniden başlatılır.
+     */
+    fun onBluetoothChanged(on: Boolean) {
+        if (bluetoothOn == on) return
+        bluetoothOn = on
+        if (on) requestStart()
+        syncNetwork()
+        publish()
+    }
+
+    // "Ağa bağlan / Ağdan ayrıl" anahtarı.
+    fun setNetworkEnabled(enabled: Boolean) {
+        if (networkEnabled == enabled) return
+        networkEnabled = enabled
+        if (enabled) requestStart()
+        syncNetwork()
         publish()
     }
 
@@ -109,11 +141,8 @@ class MeshScreenModel(
 
         latestSnapshot = snapshot
 
-        // Filtre için durdurulan ağ durdu: yeni ayarla başlat.
-        if (restartPending && !snapshot.running) {
-            restartPending = false
-            network.start(MeshConfig(ignoredNodeIds = appliedFilter))
-        }
+        // Durdurulan ağ durdu: istenirse yeni ayarla başlat.
+        syncNetwork()
 
         knownDevices.addAll(snapshot.neighbors.map { it.nodeId })
         knownDevices.addAll(snapshot.knownDestinations)
@@ -303,12 +332,11 @@ class MeshScreenModel(
 
         if (running) {
             // Ağ durunca onSnapshot yeni ayarla yeniden başlatır.
-            restartPending = true
-            network.stop()
+            stopNetwork()
             notify("Ağ yeni filtreyle yeniden başlatılıyor")
-        } else {
-            network.start(MeshConfig(ignoredNodeIds = appliedFilter))
         }
+        requestStart()
+        syncNetwork()
 
         publish()
     }
@@ -316,6 +344,50 @@ class MeshScreenModel(
     fun clearFilter() {
         pendingFilter.clear()
         applyFilter()
+    }
+
+    // --- Ağın başlatılıp durdurulması ---
+
+    private fun requestStart() {
+        startPending = true
+        startIssued = false
+        startAttempts = 0
+    }
+
+    private fun stopNetwork() {
+        network.stop()
+        startIssued = false
+    }
+
+    /*
+     * Ağı istenen duruma getirir: Bluetooth kapalıysa ya da kullanıcı
+     * ağdan ayrıldıysa durdurur; bekleyen bir başlatma varsa başlatır.
+     */
+    private fun syncNetwork() {
+
+        val running = latestSnapshot?.running == true
+
+        if (!networkEnabled || !bluetoothOn) {
+            if (running) stopNetwork()
+            return
+        }
+
+        if (!permissionsGranted) return
+
+        if (running) {
+            // Verdiğimiz start tuttu.
+            if (startIssued) {
+                startPending = false
+                startIssued = false
+            }
+            return
+        }
+
+        if (startPending && startAttempts < MAX_START_ATTEMPTS) {
+            startAttempts++
+            startIssued = true
+            network.start(MeshConfig(ignoredNodeIds = appliedFilter))
+        }
     }
 
     // --- Ekran durumunun kurulması ---
@@ -406,6 +478,8 @@ class MeshScreenModel(
             myHex = Packet.idToHex(myId),
             myAlias = alias,
             permissionsMissing = permissionsAsked && !permissionsGranted,
+            bluetoothOn = bluetoothOn,
+            networkEnabled = networkEnabled,
             running = snapshot?.running == true,
             devices = devices,
             selectedId = selected,
@@ -438,5 +512,12 @@ class MeshScreenModel(
         // İki yeniden başlatma arasındaki en kısa süre. Android taramayı
         // 30 sn'de en fazla 5 kez başlatmaya izin verir.
         const val MIN_RESTART_INTERVAL_MS = 10_000L
+
+        /*
+         * Bir başlatma isteği için en fazla deneme. Başarısız başlatma
+         * (ör. BLE hatası) bir "durdu" snapshot'ı üretir; sınırsız
+         * denenirse ağ saniyede birkaç kez başlatılıp düşer.
+         */
+        const val MAX_START_ATTEMPTS = 3
     }
 }

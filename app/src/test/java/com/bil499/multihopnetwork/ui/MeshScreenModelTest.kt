@@ -408,6 +408,86 @@ class MeshScreenModelTest {
         assertEquals(MeshConfig(setOf(c)), network.starts.single())
     }
 
+    // --- Bluetooth ve "Ağa bağlan" anahtarı ---
+
+    @Test
+    fun bluetoothOff_stopsNetworkAndOn_restartsIt() {
+        model.onPermissionsResult(true)
+        model.onSnapshot(snapshot())
+
+        model.onBluetoothChanged(false)
+        assertEquals(1, network.stops)
+        model.onSnapshot(snapshot(running = false))
+        assertEquals(1, network.starts.size)
+        assertEquals("Bluetooth kapalı", model.state.offlineReason)
+
+        model.onBluetoothChanged(true)
+        assertEquals(2, network.starts.size)
+        model.onSnapshot(snapshot())
+        assertNull(model.state.offlineReason)
+    }
+
+    @Test
+    fun bluetoothOffAtLaunch_waitsBeforeStarting() {
+        model.onBluetoothChanged(false)
+        model.onPermissionsResult(true)
+        assertTrue(network.starts.isEmpty())
+
+        model.onBluetoothChanged(true)
+        assertEquals(listOf(MeshConfig()), network.starts)
+    }
+
+    @Test
+    fun leavingNetwork_stopsAndRejoiningKeepsFilter() {
+        model.onPermissionsResult(true)
+        model.onSnapshot(snapshot())
+        model.setIgnored(c, true)
+        model.applyFilter()
+        model.onSnapshot(snapshot(running = false))
+        model.onSnapshot(snapshot())
+
+        model.setNetworkEnabled(false)
+        assertEquals(2, network.stops)
+        model.onSnapshot(snapshot(running = false))
+        assertEquals("Ağdan ayrıldın", model.state.offlineReason)
+        assertFalse(model.state.networkEnabled)
+        val startsWhileOff = network.starts.size
+
+        model.setNetworkEnabled(true)
+        assertEquals(startsWhileOff + 1, network.starts.size)
+        assertEquals(MeshConfig(setOf(c)), network.starts.last())
+    }
+
+    @Test
+    fun staleRunningSnapshot_doesNotCancelRestart() {
+        model.onPermissionsResult(true)
+        model.onSnapshot(snapshot())
+
+        model.setIgnored(c, true)
+        model.applyFilter()
+
+        // Durdurmadan önce yola çıkmış eski bir "çalışıyor" snapshot'ı.
+        model.onSnapshot(snapshot())
+        // Ağ kapanırken verilen start yok sayılır; ardından kapanış snapshot'ı gelir.
+        model.onSnapshot(snapshot(running = false))
+        model.onSnapshot(snapshot(running = false))
+
+        // İlk start kaybolmuş olabilir: ağ çalışırken görülene kadar tekrar denenir.
+        assertEquals(2, network.starts.count { it == MeshConfig(setOf(c)) })
+
+        // Ağ çalışınca istek kapanır, sonraki snapshot'lar yeniden başlatmaz.
+        model.onSnapshot(snapshot())
+        model.onSnapshot(snapshot(running = false))
+        assertEquals(2, network.starts.count { it == MeshConfig(setOf(c)) })
+    }
+
+    @Test
+    fun failingStart_isRetriedOnlyAFewTimes() {
+        model.onPermissionsResult(true)
+        repeat(10) { model.onSnapshot(snapshot(running = false)) }
+        assertEquals(MeshScreenModel.MAX_START_ATTEMPTS, network.starts.size)
+    }
+
     // --- Harita yerleşimi ---
 
     @Test

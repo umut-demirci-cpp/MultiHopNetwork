@@ -18,6 +18,10 @@ data class MeshUiState(
     // İzinler verilmedi: ekran açıklama ve tekrar deneme düğmesi gösterir.
     val permissionsMissing: Boolean,
 
+    // Telefonun Bluetooth'u açık mı; kullanıcı ağa bağlı kalmak istiyor mu.
+    val bluetoothOn: Boolean,
+    val networkEnabled: Boolean,
+
     val running: Boolean,
 
     // Komşular önce, sonra uzaktakiler, sonra görünmeyenler.
@@ -48,6 +52,18 @@ data class MeshUiState(
 ) {
     val filterDirty: Boolean get() = appliedFilter != pendingFilter
 
+    /*
+     * Ağ neden çalışmıyor: kullanıcıya gösterilecek kısa açıklama.
+     * Ağ çalışıyorsa null.
+     */
+    val offlineReason: String?
+        get() = when {
+            running -> null
+            !bluetoothOn -> "Bluetooth kapalı"
+            !networkEnabled -> "Ağdan ayrıldın"
+            else -> "Ağa bağlanılıyor..."
+        }
+
     val activeNeighborCount: Int
         get() = devices.count { it.neighborState == NeighborState.ACTIVE }
 
@@ -75,6 +91,8 @@ data class MeshUiState(
             myHex = myHex,
             myAlias = myAlias,
             permissionsMissing = false,
+            bluetoothOn = true,
+            networkEnabled = true,
             running = false,
             devices = emptyList(),
             selectedId = null,

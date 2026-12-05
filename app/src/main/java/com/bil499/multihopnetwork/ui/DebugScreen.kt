@@ -178,10 +178,35 @@ private fun DebugHeader(
                     TextButton(onClick = onRename) { Text("İsim ver") }
                 }
                 Text(
-                    text = (if (state.running) "Ağ çalışıyor" else "Ağ durdu") +
+                    text = (state.offlineReason ?: "Ağ çalışıyor") +
                             " · ${state.activeNeighborCount} komşu · ${state.remoteCount} uzak",
                     style = MaterialTheme.typography.bodySmall
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Bluetooth " + if (state.bluetoothOn) "açık" else "kapalı",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (state.bluetoothOn) {
+                        TextButton(onClick = actions.onOpenBluetoothSettings) {
+                            Text("Bluetooth ayarları")
+                        }
+                    } else {
+                        TextButton(onClick = actions.onEnableBluetooth) { Text("Aç") }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Ağa bağlı",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = state.networkEnabled,
+                        onCheckedChange = actions.onSetNetworkEnabled
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Sohbette teknik detayları göster",

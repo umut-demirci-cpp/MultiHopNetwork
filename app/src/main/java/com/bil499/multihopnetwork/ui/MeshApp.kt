@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,13 +46,16 @@ class MeshActions(
     val onApplyFilter: () -> Unit,
     val onClearFilter: () -> Unit,
     val onSetDebugDetails: (Boolean) -> Unit,
-    val onRequestPermissions: () -> Unit
+    val onRequestPermissions: () -> Unit,
+    val onSetNetworkEnabled: (Boolean) -> Unit,
+    val onEnableBluetooth: () -> Unit,
+    val onOpenBluetoothSettings: () -> Unit
 ) {
     companion object {
         // Önizlemeler için hiçbir şey yapmayan işlemler.
         val None = MeshActions(
             {}, {}, { true }, { _, _ -> true }, { _, _ -> }, { _, _ -> null }, {},
-            { _, _ -> }, {}, {}, {}, {}
+            { _, _ -> }, {}, {}, {}, {}, {}, {}, {}
         )
     }
 }
@@ -95,7 +100,12 @@ fun MeshApp(
         ChatListScreen(
             state = state,
             actions = actions,
-            onOpenDebug = { debugOpen = true }
+            onOpenDebug = { debugOpen = true },
+            topBarTrailing = {
+                if (!state.permissionsMissing) {
+                    NetworkSwitch(state.networkEnabled, actions.onSetNetworkEnabled)
+                }
+            }
         )
     }
 
@@ -145,6 +155,23 @@ fun MainTopBar(
 
             Row(Modifier.align(Alignment.CenterEnd)) { trailing() }
         }
+    }
+}
+
+/*
+ * "Ağa bağlan / Ağdan ayrıl" anahtarı. Kapalıyken bu telefon ne
+ * mesaj alır ne de başkalarının mesajlarını iletir.
+ */
+@Composable
+fun NetworkSwitch(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Ağ",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(6.dp))
+        Switch(checked = enabled, onCheckedChange = onChange)
     }
 }
 

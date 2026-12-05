@@ -70,6 +70,8 @@ object SampleData {
         myHex = Packet.idToHex(NUR),
         myAlias = "Nur",
         permissionsMissing = false,
+        bluetoothOn = true,
+        networkEnabled = true,
         running = true,
         devices = devices,
         selectedId = null,

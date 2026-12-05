@@ -82,7 +82,7 @@ fun ChatScreen(
         )
 
         HorizontalDivider()
-        Composer(enabled = state.running, onSend = actions.onSend)
+        Composer(offlineReason = state.offlineReason, onSend = actions.onSend)
     }
 
     if (renaming) {
@@ -288,7 +288,9 @@ private fun Bubble(message: ChatMessage, showDetails: Boolean) {
  * Yazma alanı. Byte sayacı yalnız sınıra yaklaşınca görünür.
  */
 @Composable
-fun Composer(enabled: Boolean, onSend: (String) -> Boolean) {
+fun Composer(offlineReason: String?, onSend: (String) -> Boolean) {
+
+    val enabled = offlineReason == null
 
     var text by rememberSaveable { mutableStateOf("") }
     val bytes = InputRules.messageByteCount(text)
@@ -306,7 +308,7 @@ fun Composer(enabled: Boolean, onSend: (String) -> Boolean) {
             value = text,
             onValueChange = { text = it },
             enabled = enabled,
-            placeholder = { Text(if (enabled) "Mesaj yaz" else "Ağa bağlanılıyor...") },
+            placeholder = { Text(offlineReason ?: "Mesaj yaz") },
             supportingText = if (nearLimit) {
                 {
                     Text(
