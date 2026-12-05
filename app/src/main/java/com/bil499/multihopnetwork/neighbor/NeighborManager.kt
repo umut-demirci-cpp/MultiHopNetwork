@@ -3,7 +3,7 @@ package com.bil499.multihopnetwork.neighbor
 import android.os.SystemClock
 import android.util.Log
 import com.bil499.multihopnetwork.ble.BleConnectionState
-import com.bil499.multihopnetwork.ble.BleTransport
+import com.bil499.multihopnetwork.ble.PeerLinkTransport
 import com.bil499.multihopnetwork.node.NodeIdentity
 import com.bil499.multihopnetwork.protocol.Packet
 import com.bil499.multihopnetwork.protocol.PacketCodec
@@ -34,7 +34,7 @@ import kotlin.random.Random
  */
 class NeighborManager(
     private val myId: Int,
-    private val transport: BleTransport,
+    private val transport: PeerLinkTransport,
     private val executor: ScheduledExecutorService,
     private val ignoredNodeIds: Set<Int> = emptySet(),
     private val now: () -> Long = { SystemClock.elapsedRealtime() },
