@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tools/icon_generator.py tarafından üretildi; elle düzenlemeyin. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="23.503dp"
+    android:height="24dp"
+    android:viewportWidth="47.719"
+    android:viewportHeight="48.728">
+    <group android:translateX="-30.14" android:translateY="-29.636">
+    <path
+        android:pathData="M32.883,32.347 L32.883,75.653"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="5.484"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M43.284,58.318 L43.284,75.653"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="5.484"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M32.883,58.318 A21.338,21.338 0 0,1 71.592,45.927"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="5.484"
+        android:strokeLineCap="butt" />
+    <path
+        android:pathData="M43.284,58.318 A10.937,10.937 0 1,1 65.158,58.318 A10.937,10.937 0 1,1 43.284,58.318 Z"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="5.484"
+        android:strokeLineCap="butt" />
+    <path
+        android:pathData="M50.312,58.318 A3.908,3.908 0 1,1 58.129,58.318 A3.908,3.908 0 1,1 50.312,58.318 Z"
+        android:fillColor="#FF000000" />
+    <path
+        android:pathData="M65.252,50.312 L77.86,41.424 L76.284,52.645 Z"
+        android:fillColor="#FF000000" />
+    </group>
+</vector>
