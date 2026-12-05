@@ -12,9 +12,17 @@ import androidx.core.app.ActivityCompat
 import java.util.UUID
 import android.bluetooth.BluetoothGattCharacteristic
 import java.util.ArrayDeque
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
+/** All public operations are called on the MeshNode network executor.
+ * Android GATT callbacks are posted to that same executor before processing.
+ */
 class BleGattClient(
-    private val context: Context
+    private val context: Context,
+    private val executor: ScheduledExecutorService
 ) {
 
     /*
@@ -26,7 +34,8 @@ class BleGattClient(
     private class PeerConnection(
 
         // Bağlandığımız fiziksel BLE cihazı.
-        val device: BluetoothDevice
+        val device: BluetoothDevice,
+        val attempt: ConnectionScheduler.Attempt
 
     ) {
 
@@ -34,7 +43,10 @@ class BleGattClient(
         var gatt: BluetoothGatt? = null
 
         // Bu cihazın bağlantı durumu.
-        var state = BleConnectionState.DISCONNECTED
+        var state = BleConnectionState.CONNECTING
+
+        var connectionTimeout: ScheduledFuture<*>? = null
+        var awaitingMtu = false
 
         // Bu bağlantıya ait MTU değeri.
         var mtu = 23
@@ -77,226 +89,110 @@ class BleGattClient(
     private val connectionsLock = Any()
 
 
-    /*
-     * Bağlantısı kapanan BLE cihazının
-     * PeerConnection kaydını haritadan siler.
-     *
-     * Yalnızca verilen GATT nesnesine ait
-     * kaydı kaldırır.
-     *
-     * Böylece ileride birden fazla cihaz
-     * bağlı olduğunda diğer cihazların
-     * kayıtları etkilenmez.
-     */
-    private fun removePeerConnection(gatt: BluetoothGatt) {
+    private val scheduler = ConnectionScheduler()
+    private val queuedDevices = mutableMapOf<String, BluetoothDevice>()
 
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 15_000L
+    }
+
+    private fun findPeerConnection(gatt: BluetoothGatt): PeerConnection? =
         synchronized(connectionsLock) {
+            connections.values.firstOrNull { it.gatt === gatt }
+        }
 
-            /*
-             * Bağlantısı kapanan GATT nesnesinin
-             * hangi cihaza ait olduğunu buluyoruz.
-             */
-            val peerAddress = connections.entries.firstOrNull {
-                it.value.gatt === gatt
-            }?.key
-
-            if (peerAddress != null) {
-
-                // Yalnızca ilgili cihazın kaydını sil.
-                connections.remove(peerAddress)
-
-                Log.d(
-                    "MultiHopBLE",
-                    "Peer connection removed: $peerAddress"
-                )
-            }
+    private fun postGattEvent(action: () -> Unit) {
+        try {
+            executor.execute { action() }
+        } catch (e: RejectedExecutionException) {
+            Log.d("MultiHopBLE", "GATT event ignored: network executor closed")
         }
     }
 
-    /*
-     * Verilen GATT bağlantısına ait
-     * PeerConnection nesnesini bulur.
-     *
-     * İleride mesaj gönderirken doğru cihazın
-     * MTU değerini ve mesaj kuyruğunu
-     * kullanmak için bu fonksiyondan
-     * yararlanacağız.
-     */
-    private fun findPeerConnection(
-        gatt: BluetoothGatt
-    ): PeerConnection? {
-
-        /*
-         * connections haritası farklı thread'lerden
-         * kullanılabildiği için erişimi kilitliyoruz.
-         */
-        synchronized(connectionsLock) {
-
-            /*
-             * GATT nesnesi eşleşen cihazı bul.
-             *
-             * === referans karşılaştırması yapar.
-             * Yani aynı GATT nesnesi olup
-             * olmadığını kontrol eder.
-             */
-            return connections.values.firstOrNull { peer ->
-                peer.gatt === gatt
-            }
-        }
-    }
-
-
-    /*
-     * MTU isteği başlatılamazsa ilgili cihazı
-     * varsayılan 23 byte MTU ile READY yapar.
-     *
-     * Diğer BLE cihazlarının bağlantı bilgilerini
-     * değiştirmez.
-     */
-    private fun useDefaultMtu(gatt: BluetoothGatt) {
-
-        val peer = findPeerConnection(gatt)
-
-        if (peer == null) {
-            Log.e(
-                "MultiHopBLE",
-                "Cannot use default MTU: Peer not found"
-            )
-            return
-        }
-
-        /*
-         * Yalnızca bu cihazın MTU değerini
-         * ve bağlantı durumunu güncelle.
-         */
-        synchronized(connectionsLock) {
-
-            if (connections[peer.device.address] !== peer) {
-                return
-            }
-
-            peer.mtu = 23
-            peer.state = BleConnectionState.READY
-        }
-
-        Log.d(
-            "MultiHopBLE",
-            "Peer READY with default MTU: ${peer.device.address}, MTU: 23"
-        )
-
-        // En az bir cihaz READY olduğu için genel durumu güncelle.
-        updateState(BleConnectionState.READY)
-
-        // MTU isteği başlatılamasa da bu cihaz READY oldu.
-        onPeerStateChanged?.invoke(
-            peer.device.address,
-            BleConnectionState.READY
-        )
-    }
-
-
-    /*
-     * Gelen GATT callback'inin geçerli bir bağlantıya
-     * ait olup olmadığını kontrol eder.
-     *
-     * Çoklu bağlantıda yalnızca son kullanılan
-     * bluetoothGatt nesnesine bakmak yeterli değildir.
-     *
-     * connections haritasında kayıtlı olan diğer
-     * cihazların callback'leri de kabul edilmelidir.
-     */
-    private fun isKnownGatt(gatt: BluetoothGatt): Boolean {
-
-        /*
-         * GATT nesnesi kayıtlı cihazlardan birine
-         * aitse geçerli bir bağlantıdır.
-         */
-        if (findPeerConnection(gatt) != null) {
-            return true
-        }
-
-        /*
-         * connectGatt() çağrısı sırasında bağlantı
-         * kaydı henüz oluşturulmamış olabilir.
-         *
-         * Mevcut tek bağlantılı davranışı korumak
-         * için bluetoothGatt kontrolünü de tutuyoruz.
-         */
-        return gatt === bluetoothGatt
-    }
-
-
-    /*
-     * Bir BLE cihazının bağlantısı koptuğunda
-     * yalnızca o cihazın bilgilerini temizler.
-     *
-     * Diğer cihazların bağlantılarını ve
-     * mesaj kuyruklarını korur.
-     */
-    private fun handleDisconnectedPeer(gatt: BluetoothGatt) {
-
-        /*
-         * Bağlantısı kopan cihazın kaydını bul.
-         */
-        val peer = findPeerConnection(gatt)
-
-        if (peer != null) {
-
-            // Yalnızca bu cihazın mesaj kuyruğunu temizle.
-            clearWriteQueue(peer)
-
-            // Bu cihazın bağlantısının koptuğunu bildir.
-            onPeerStateChanged?.invoke(
-                peer.device.address,
-                BleConnectionState.DISCONNECTED
-            )
-        }
-
-        // Bağlantısı kopan cihazı haritadan kaldır.
-        removePeerConnection(gatt)
-
-        /*
-         * Kalan cihazların durumlarına bakarak
-         * genel BLE bağlantı durumunu belirle.
-         *
-         * En az bir READY cihaz varsa sistem
-         * hâlâ veri göndermeye hazırdır.
-         */
-        val overallState = synchronized(connectionsLock) {
-
+    private fun refreshOverallState() {
+        val state = synchronized(connectionsLock) {
             when {
-
-                connections.values.any {
-                    it.state == BleConnectionState.READY
-                } -> BleConnectionState.READY
-
-                connections.values.any {
-                    it.state == BleConnectionState.CONNECTED
-                } -> BleConnectionState.CONNECTED
-
-                connections.values.any {
-                    it.state == BleConnectionState.CONNECTING
-                } -> BleConnectionState.CONNECTING
-
+                connections.values.any { it.state == BleConnectionState.READY } ->
+                    BleConnectionState.READY
+                connections.values.any { it.state == BleConnectionState.CONNECTED } ->
+                    BleConnectionState.CONNECTED
+                connections.values.any { it.state == BleConnectionState.CONNECTING } ->
+                    BleConnectionState.CONNECTING
+                scheduler.pendingCount > 0 -> BleConnectionState.QUEUED
                 else -> BleConnectionState.DISCONNECTED
             }
         }
-
-        // Kalan bağlantılara göre genel durumu güncelle.
-        updateState(overallState)
-
-        /*
-         * En az bir cihaz bağlıysa true bildir.
-         * Yalnızca bağlantı kurulmaya çalışılıyorsa
-         * henüz bağlı kabul etmiyoruz.
-         */
-        val hasConnectedPeer =
-            overallState == BleConnectionState.READY ||
-                    overallState == BleConnectionState.CONNECTED
-
-        onConnectionChanged?.invoke(hasConnectedPeer)
+        updateState(state)
+        onConnectionChanged?.invoke(
+            state == BleConnectionState.READY || state == BleConnectionState.CONNECTED
+        )
     }
 
+    private fun finishAttempt(peer: PeerConnection) {
+        peer.connectionTimeout?.cancel(false)
+        peer.connectionTimeout = null
+        if (scheduler.finish(peer.attempt)) {
+            // Defer the pump: a batch of disconnects (e.g. NeighborManager.stop)
+            // can finish cancelling pending requests before a new attempt starts.
+            postGattEvent { startNextConnection() }
+        }
+    }
+
+    private fun markReady(peer: PeerConnection, mtu: Int) {
+        synchronized(connectionsLock) {
+            if (connections[peer.device.address] !== peer ||
+                peer.state != BleConnectionState.CONNECTED
+            ) return
+            peer.mtu = mtu
+            peer.awaitingMtu = false
+            peer.state = BleConnectionState.READY
+        }
+        finishAttempt(peer)
+        refreshOverallState()
+        Log.d("MultiHopBLE", "Peer READY: ${peer.device.address}, MTU: $mtu")
+        onPeerStateChanged?.invoke(peer.device.address, BleConnectionState.READY)
+    }
+
+    private fun closeGatt(gatt: BluetoothGatt, disconnectFirst: Boolean) {
+        if (disconnectFirst) {
+            try {
+                gatt.disconnect()
+            } catch (e: SecurityException) {
+                Log.w("MultiHopBLE", "GATT disconnect permission denied", e)
+            } catch (e: Exception) {
+                Log.w("MultiHopBLE", "GATT disconnect failed", e)
+            }
+        }
+        try {
+            gatt.close()
+        } catch (e: SecurityException) {
+            Log.w("MultiHopBLE", "GATT close permission denied", e)
+        } catch (e: Exception) {
+            Log.w("MultiHopBLE", "GATT close failed", e)
+        }
+    }
+
+    private fun closePeer(peer: PeerConnection, disconnectFirst: Boolean = true) {
+        val address = peer.device.address
+        val gatt = synchronized(connectionsLock) {
+            if (connections[address] !== peer) return
+            connections.remove(address)
+            peer.state = BleConnectionState.DISCONNECTED
+            val oldGatt = peer.gatt
+            peer.gatt = null
+            if (bluetoothGatt === oldGatt) {
+                bluetoothGatt = connections.values.lastOrNull {
+                    it.state == BleConnectionState.READY
+                }?.gatt ?: connections.values.lastOrNull()?.gatt
+            }
+            oldGatt
+        }
+        clearWriteQueue(peer)
+        gatt?.let { closeGatt(it, disconnectFirst) }
+        finishAttempt(peer)
+        refreshOverallState()
+        onPeerStateChanged?.invoke(address, BleConnectionState.DISCONNECTED)
+    }
 
     /*
     * GATT bağlantı durumu değiştiğinde çalışacak callback.
@@ -313,7 +209,7 @@ class BleGattClient(
      * Bağlanan veya bağlantısı kopan cihazın BLE adresi.
      *
      * BleConnectionState:
-     * CONNECTING, CONNECTED, READY veya DISCONNECTED.
+     * QUEUED, CONNECTING, CONNECTED, READY veya DISCONNECTED.
      *
      * Neighbor Discovery bu callback sayesinde
      * hangi komşunun durumunun değiştiğini anlayabilir.
@@ -361,21 +257,6 @@ class BleGattClient(
     private var bluetoothGatt: BluetoothGatt? = null
 
     /*
-    * Başlangıç ATT MTU değeri 23 byte'tır.
-    *
-    * Normal GATT Write işleminde 3 byte
-    * ATT başlığı için ayrılır.
-    */
-    private var currentMtu = 23
-
-    /*
-     * Tek bir normal GATT Write işleminde
-     * taşıyabileceğimiz en büyük veri miktarı.
-     */
-    private val maxWriteSize: Int
-        get() = currentMtu - 3
-
-    /*
     * Telefonun GATT Server üzerinde sunduğu
     * MultiHop servisinin benzersiz kimliği.
     */
@@ -390,651 +271,174 @@ class BleGattClient(
         UUID.fromString("87654321-4321-4321-4321-cba987654321")
 
 
-    /*
-     * GATT bağlantısında gerçekleşen olayları takip eder.
-     *
-     * Örneğin:
-     * - Bağlantı başarılı oldu mu?
-     * - Bağlantı koptu mu?
-     * - Bağlantı sırasında hata oluştu mu?
-     */
-    private val gattCallback =
-        object : BluetoothGattCallback() {
-
-            override fun onConnectionStateChange(
-                gatt: BluetoothGatt,
-                status: Int,
-                newState: Int
-            ) {
-                super.onConnectionStateChange(
-                    gatt,
-                    status,
-                    newState
-                )
-
-
-                /*
-                 * Eski GATT bağlantısından gecikmiş bir
-                 * callback gelip gelmediğini kontrol ediyoruz.
-                 *
-                 * Yeni bağlantı başlamışsa eski bağlantının
-                 * callback'i mevcut bağlantının durumunu
-                 * veya mesaj kuyruğunu değiştirmemeli.
-                 */
-                if (!isKnownGatt(gatt)) {
-
-                    Log.w(
-                        "MultiHopBLE",
-                        "Ignoring stale GATT connection callback"
-                    )
-
-                    /*
-                     * Eski bağlantının GATT kaynaklarını
-                     * serbest bırakıyoruz.
-                     */
-                    if (ActivityCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.BLUETOOTH_CONNECT
-                        ) == PackageManager.PERMISSION_GRANTED
-                    ) {
-                        gatt.close()
-                    }
-
-                    return
-                }
-
-
-                /*
-                 * status, bağlantı işleminin sonucunu belirtir.
-                 * GATT_SUCCESS değilse bir hata oluşmuştur.
-                 */
-                if (status != BluetoothGatt.GATT_SUCCESS) {
-
-                    // Hata veren cihazı temizle, diğer bağlantıları koru.
-                    handleDisconnectedPeer(gatt)
-
-                    Log.e(
-                        "MultiHopBLE",
-                        "GATT connection error: $status"
-                    )
-
-                    // GATT bağlantısını kapatmadan önce Bluetooth iznini kontrol et.
-                    if (ActivityCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.BLUETOOTH_CONNECT
-                        ) == PackageManager.PERMISSION_GRANTED
-                    ) {
-                        gatt.close()
-                    }
-
-                    if (bluetoothGatt === gatt) {
-                        bluetoothGatt = null
-                    }
-
-                    return
-                }
-
-                /*
-                 * Cihazla GATT bağlantısı kurulduğunda çalışır.
-                 */
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-
-                    Log.d(
-                        "MultiHopBLE",
-                        "GATT connected successfully"
-                    )
-
-                    updateState(BleConnectionState.CONNECTED)
-
-
-                    /*
-                     * Bağlantısı kurulan cihazın PeerConnection
-                     * kaydını connections haritasında buluyoruz.
-                     *
-                     * GATT nesnelerini referansları üzerinden
-                     * karşılaştırarak doğru cihazı belirliyoruz.
-                     */
-                    synchronized(connectionsLock) {
-
-                        val peer = connections.values.firstOrNull {
-                            it.gatt === gatt
-                        }
-
-                        if (peer != null) {
-
-                            /*
-                             * Yalnızca bu cihazın bağlantı
-                             * durumunu CONNECTED yapıyoruz.
-                             */
-                            peer.state = BleConnectionState.CONNECTED
-
-                            // Bu cihazın bağlandığını üst katmana bildir.
-                            onPeerStateChanged?.invoke(
-                                peer.device.address,
-                                BleConnectionState.CONNECTED
-                            )
-
-                            Log.d(
-                                "MultiHopBLE",
-                                "Peer state updated: ${peer.device.address} -> CONNECTED"
-                            )
-
-                        } else {
-
-                            Log.w(
-                                "MultiHopBLE",
-                                "Peer connection not found for connected GATT"
-                            )
-                        }
-                    }
-
-
-                    /*
-                    * GATT bağlantısının kurulduğunu bildiriyoruz.
-                    */
-                    onConnectionChanged?.invoke(true)
-
-                    /*
-                     * Telefonla bağlantı kuruldu.
-                     * Şimdi telefonun sunduğu GATT servislerini arıyoruz.
-                     */
-
-                    if (ActivityCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.BLUETOOTH_CONNECT
-                        ) == PackageManager.PERMISSION_GRANTED
-                    ) {
-
-                        val discoveryStarted = gatt.discoverServices()
-
-                        if (discoveryStarted) {
-                            Log.d(
-                                "MultiHopBLE",
-                                "GATT service discovery started"
-                            )
-                        } else {
-                            Log.e(
-                                "MultiHopBLE",
-                                "GATT service discovery could not start"
-                            )
-                        }
-                    }
-                } else if (
-                    newState == BluetoothProfile.STATE_DISCONNECTED
-                ) {
-                    // Yalnızca bağlantısı kopan cihazı temizle.
-                    handleDisconnectedPeer(gatt)
-
-                    Log.d(
-                        "MultiHopBLE",
-                        "GATT disconnected"
-                    )
-
-                    // Bağlantı koptuğunda GATT kaynaklarını güvenli şekilde kapat.
-                    if (ActivityCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.BLUETOOTH_CONNECT
-                        ) == PackageManager.PERMISSION_GRANTED
-                    ) {
-                        gatt.close()
-                    }
-
-                    if (bluetoothGatt === gatt) {
-                        bluetoothGatt = null
-                    }
-                }
-            }
-            /*
-            * Servis keşfi tamamlandığında Android tarafından çağrılır.
-            *
-            * Önce MultiHop servisini, ardından mesajlaşma için
-            * kullanacağımız characteristic'i kontrol eder.
-            */
-            override fun onServicesDiscovered(
-                gatt: BluetoothGatt,
-                status: Int
-            ) {
-                super.onServicesDiscovered(gatt, status)
-
-
-                /*
-                 * Servis keşfi sonucunun mevcut GATT bağlantısına
-                 * ait olup olmadığını kontrol ediyoruz.
-                 *
-                 * Eski bağlantıdan gecikmiş bir callback geldiyse
-                 * yeni bağlantının işlemlerini etkilemesine
-                 * izin vermiyoruz.
-                 */
-                if (!isKnownGatt(gatt)) {
-
-                    Log.w(
-                        "MultiHopBLE",
-                        "Ignoring stale GATT service discovery callback"
-                    )
-
-                    return
-                }
-
-
-                // Servis keşfinin başarılı olup olmadığını kontrol et.
-                if (status != BluetoothGatt.GATT_SUCCESS) {
-
-                    Log.e(
-                        "MultiHopBLE",
-                        "GATT service discovery failed: $status"
-                    )
-
-                    return
-                }
-
-                Log.d(
-                    "MultiHopBLE",
-                    "GATT services discovered successfully"
-                )
-
-                // Telefonun MultiHop servisini bulmaya çalış.
-                val service = gatt.getService(SERVICE_UUID)
-
-                if (service == null) {
-
-                    Log.e(
-                        "MultiHopBLE",
-                        "MultiHop service not found"
-                    )
-
-                    return
-                }
-
-                Log.d(
-                    "MultiHopBLE",
-                    "MultiHop service found"
-                )
-
-                // MultiHop servisinin içindeki characteristic'i bul.
-                val characteristic =
-                    service.getCharacteristic(CHARACTERISTIC_UUID)
-
-                if (characteristic == null) {
-
-                    Log.e(
-                        "MultiHopBLE",
-                        "MultiHop characteristic not found"
-                    )
-
-                    return
-                }
-
-                Log.d(
-                    "MultiHopBLE",
-                    "MultiHop characteristic found"
-                )
-
-
-                /*
-                 * MTU isteği göndermeden önce
-                 * Bluetooth bağlantı iznini kontrol ediyoruz.
-                 */
-                if (
-                    ActivityCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.BLUETOOTH_CONNECT
-                    ) == PackageManager.PERMISSION_GRANTED
-                ) {
-
-                    /*
-                     * 247 byte ATT MTU talep ediyoruz.
-                     */
-                    val mtuRequested = gatt.requestMtu(247)
-
-                    Log.d(
-                        "MultiHopBLE",
-                        "GATT MTU request started: $mtuRequested"
-                    )
-
-                    if (!mtuRequested) {
-
-                        Log.e(
-                            "MultiHopBLE",
-                            "MTU request could not start, using default MTU"
-                        )
-
-                        // Bu GATT bağlantısını varsayılan MTU ile hazırla.
-                        useDefaultMtu(gatt)
-                    }
-
-                } else {
-
-                    Log.e(
-                        "MultiHopBLE",
-                        "Cannot request MTU: BLUETOOTH_CONNECT permission missing"
-                    )
-
-                    // İzin eksikliğinde bağlantıyı READY ilan etmiyoruz.
-                }
-            }
-
-
-            /*
-             * MTU görüşmesi tamamlandığında çalışır.
-             */
-            override fun onMtuChanged(
-                gatt: BluetoothGatt,
-                mtu: Int,
-                status: Int
-            ) {
-
-                /*
-                 * MTU sonucunun mevcut bağlantıya ait
-                 * olduğunu doğruluyoruz.
-                 *
-                 * Eski bağlantının MTU callback'i,
-                 * yeni bağlantının currentMtu değerini
-                 * veya READY durumunu değiştirmemeli.
-                 */
-                if (!isKnownGatt(gatt)) {
-
-                    Log.w(
-                        "MultiHopBLE",
-                        "Ignoring stale GATT MTU callback"
-                    )
-
-                    return
-                }
-
-
+    // Android may deliver callbacks before connectGatt() returns. Posting them
+    // to the network executor lets the current connection task register its GATT
+    // object first, and serializes state changes with connect/disconnect calls.
+    private val gattCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            postGattEvent { handleConnectionState(gatt, status, newState) }
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            postGattEvent { handleServicesDiscovered(gatt, status) }
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            postGattEvent { handleMtuChanged(gatt, mtu, status) }
+        }
+
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            postGattEvent {
+                val peer = findPeerConnection(gatt) ?: return@postGattEvent
                 if (status == BluetoothGatt.GATT_SUCCESS) {
-
-                    currentMtu = mtu
-
-                    Log.d(
-                        "MultiHopBLE",
-                        "GATT MTU updated: $currentMtu"
-                    )
-
+                    Log.d("MultiHopBLE", "GATT message written successfully")
                 } else {
-
-                    /*
-                     * MTU görüşmesi başarısız olursa
-                     * varsayılan 23 byte değerini kullanıyoruz.
-                     */
-                    currentMtu = 23
-
-                    Log.e(
-                        "MultiHopBLE",
-                        "GATT MTU negotiation failed: $status"
-                    )
+                    Log.e("MultiHopBLE", "GATT message write failed: $status")
                 }
-
-                Log.d(
-                    "MultiHopBLE",
-                    "Maximum GATT write payload: $maxWriteSize bytes"
-                )
-
-
-                /*
-                 * MTU görüşmesi tamamlanan cihazın
-                 * PeerConnection kaydını buluyoruz.
-                 *
-                 * Her BLE bağlantısının MTU değeri
-                 * birbirinden farklı olabilir.
-                 */
-                synchronized(connectionsLock) {
-
-                    val peer = connections.values.firstOrNull {
-                        it.gatt === gatt
-                    }
-
-                    if (peer != null) {
-
-                        /*
-                         * Bu cihaz için belirlenen MTU değerini
-                         * kendi bağlantı kaydına yazıyoruz.
-                         */
-                        peer.mtu = currentMtu
-
-                        /*
-                         * Servis keşfi ve MTU işlemi tamamlandığı
-                         * için bu bağlantıyı READY yapıyoruz.
-                         */
-                        peer.state = BleConnectionState.READY
-
-                        // Bu cihaz artık veri göndermeye hazır.
-                        onPeerStateChanged?.invoke(
-                            peer.device.address,
-                            BleConnectionState.READY
-                        )
-
-                        Log.d(
-                            "MultiHopBLE",
-                            "Peer READY: ${peer.device.address}, MTU: ${peer.mtu}"
-                        )
-
-                    } else {
-
-                        Log.w(
-                            "MultiHopBLE",
-                            "Peer connection not found for MTU update"
-                        )
-                    }
-                }
-
-
-                /*
-                 * MTU işlemi tamamlandı.
-                 *
-                 * BLE bağlantısı artık veri göndermeye hazır.
-                 * Burada otomatik test mesajı göndermiyoruz.
-                 *
-                 * Diğer modüller ihtiyaç duyduklarında
-                 * sendBytes() üzerinden veri gönderebilecek.
-                 */
-                updateState(BleConnectionState.READY)
-            }
-
-
-
-            /*
-             * Bir GATT yazma işlemi tamamlandığında çalışır.
-             *
-             * Önce mevcut işlemin sonucunu kaydeder,
-             * ardından kuyruktaki sıradaki mesajı başlatır.
-             */
-            override fun onCharacteristicWrite(
-                gatt: BluetoothGatt,
-                characteristic: BluetoothGattCharacteristic,
-                status: Int
-            ) {
-                super.onCharacteristicWrite(gatt, characteristic, status)
-
-                // Eski bağlantıdan gelen callback'i dikkate alma.
-                if (!isKnownGatt(gatt)) {
-                    Log.w("MultiHopBLE", "Ignoring stale GATT write callback")
-                    return
-                }
-
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-
-                    Log.d(
-                        "MultiHopBLE",
-                        "GATT message written successfully"
-                    )
-
-                } else {
-
-                    Log.e(
-                        "MultiHopBLE",
-                        "GATT message write failed: $status"
-                    )
-                }
-
-                /*
-                 * Yazma işlemi tamamlanan GATT bağlantısının
-                 * hangi cihaza ait olduğunu buluyoruz.
-                 */
-                val peer = findPeerConnection(gatt)
-
-                if (peer == null) {
-
-                    Log.w(
-                        "MultiHopBLE",
-                        "Peer not found for completed GATT write"
-                    )
-
-                    return
-                }
-
-                /*
-                 * Yalnızca bu cihazın yazma durumunu sıfırla.
-                 * Diğer cihazların kuyruklarına dokunma.
-                 */
                 synchronized(peer.writeLock) {
                     peer.writeInProgress = false
                 }
-
-                // Bu cihazın kuyruğundaki sonraki mesajı gönder.
                 startNextWrite(peer)
-
             }
-
         }
+    }
 
+    private fun handleConnectionState(gatt: BluetoothGatt, status: Int, newState: Int) {
+        val peer = findPeerConnection(gatt) ?: return
+        val address = peer.device.address
+        if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
+            Log.d("MultiHopBLE", "GATT connection ended: $address, status=$status")
+            closePeer(peer, disconnectFirst = newState != BluetoothProfile.STATE_DISCONNECTED)
+            return
+        }
+        if (newState != BluetoothProfile.STATE_CONNECTED ||
+            peer.state != BleConnectionState.CONNECTING
+        ) return
 
-    /*
-     * Daha önce scanning ile bulduğumuz BLE cihazına
-     * GATT bağlantısı kurmayı dener.
-     *
-     * BluetoothDevice:
-     * Bağlanmak istediğimiz fiziksel Android cihazını temsil eder.
-     */
-    fun connect(device: BluetoothDevice) {
+        synchronized(connectionsLock) { peer.state = BleConnectionState.CONNECTED }
+        refreshOverallState()
+        onPeerStateChanged?.invoke(address, BleConnectionState.CONNECTED)
+        try {
+            if (!gatt.discoverServices()) {
+                Log.e("MultiHopBLE", "GATT service discovery could not start: $address")
+                closePeer(peer)
+            }
+        } catch (e: SecurityException) {
+            Log.e("MultiHopBLE", "Service discovery permission denied", e)
+            closePeer(peer)
+        } catch (e: Exception) {
+            Log.e("MultiHopBLE", "Service discovery failed", e)
+            closePeer(peer)
+        }
+    }
 
-        /*
-         * Android 12 ve üzerindeki cihazlarda GATT bağlantısı
-         * için BLUETOOTH_CONNECT izni gerekir.
-         */
-        if (ActivityCompat.checkSelfPermission(
-                context,
-                Manifest.permission.BLUETOOTH_CONNECT
-            ) != PackageManager.PERMISSION_GRANTED
+    private fun handleServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+        val peer = findPeerConnection(gatt) ?: return
+        if (peer.state != BleConnectionState.CONNECTED || peer.awaitingMtu) return
+        if (status != BluetoothGatt.GATT_SUCCESS ||
+            gatt.getService(SERVICE_UUID)?.getCharacteristic(CHARACTERISTIC_UUID) == null
         ) {
-
-            Log.e(
-                "MultiHopBLE",
-                "BLUETOOTH_CONNECT permission missing"
-            )
-
+            Log.e("MultiHopBLE", "MultiHop service/characteristic discovery failed: $status")
+            closePeer(peer)
             return
         }
-
-
-        /*
-         * Aynı BLE cihazına zaten bağlantı kurulmuşsa
-         * veya bağlantı kurulmaya çalışılıyorsa
-         * ikinci kez GATT bağlantısı başlatmıyoruz.
-         *
-         * Böylece aynı cihaz için birden fazla
-         * gereksiz GATT nesnesi oluşmasını önlüyoruz.
-         */
-        val alreadyRegistered = synchronized(connectionsLock) {
-            connections.containsKey(device.address)
-        }
-
-        if (alreadyRegistered) {
-
-            Log.d(
-                "MultiHopBLE",
-                "Peer already registered, skipping duplicate connection: ${device.address}"
-            )
-
-            return
-        }
-
-
-        /*
-        * Her yeni GATT bağlantısında MTU değerini
-        * varsayılan ATT MTU olan 23 byte'a sıfırla.
-        *
-        * Yeni bağlantının gerçek MTU değeri
-        * onMtuChanged() callback'inde güncellenecek.
-        */
-        currentMtu = 23
-
-        Log.d(
-            "MultiHopBLE",
-            "GATT MTU reset to default: $currentMtu"
-        )
-
-        /*
-        * GATT bağlantısını başlatmadan önce
-        * durumumuzu CONNECTING yapıyoruz.
-        */
-        updateState(BleConnectionState.CONNECTING)
-
-        /*
-         * connectGatt() ile hedef BLE cihazına
-         * bağlantı isteği gönderiyoruz.
-         *
-         * autoConnect = false:
-         * Bağlantıyı hemen kurmayı dene.
-         *
-         * TRANSPORT_LE:
-         * Bluetooth Low Energy bağlantısı kullan.
-         *
-         * Bağlantının sonucu daha sonra
-         * onConnectionStateChange() ile bildirilecek.
-         */
-        bluetoothGatt = device.connectGatt(
-            context,
-            false,
-            gattCallback,
-            BluetoothDevice.TRANSPORT_LE
-        )
-
-
-        /*
-         * Yeni oluşturulan GATT bağlantısını
-         * cihazın adresiyle eşleştirerek saklıyoruz.
-         *
-         * Şimdilik uygulama tek GATT Client bağlantısı
-         * kullandığı için eski harita kayıtlarını siliyoruz.
-         *
-         * Çoklu bağlantıya geçtiğimizde bu temizleme
-         * işlemini kaldıracağız.
-         */
-        synchronized(connectionsLock) {
-
-            /*
-             * connectGatt() bir GATT nesnesi oluşturduysa
-             * bu cihaz için PeerConnection kaydı oluştur.
-             */
-            bluetoothGatt?.let { newGatt ->
-
-                val peer = PeerConnection(device).apply {
-
-                    // Bu cihaza ait GATT nesnesi.
-                    gatt = newGatt
-
-                    // Bağlantı isteği gönderildi, sonuç bekleniyor.
-                    state = BleConnectionState.CONNECTING
-
-                    // Yeni bağlantının başlangıç MTU değeri.
-                    mtu = 23
-                }
-
-                connections[device.address] = peer
-
-                Log.d(
-                    "MultiHopBLE",
-                    "Peer connection registered: ${device.address}"
-                )
+        peer.awaitingMtu = true
+        try {
+            if (!gatt.requestMtu(247)) {
+                Log.w("MultiHopBLE", "MTU request could not start, using default MTU")
+                markReady(peer, 23)
             }
+        } catch (e: SecurityException) {
+            Log.e("MultiHopBLE", "MTU request permission denied", e)
+            closePeer(peer)
+        } catch (e: Exception) {
+            Log.e("MultiHopBLE", "MTU request failed", e)
+            closePeer(peer)
         }
+    }
 
+    private fun handleMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+        val peer = findPeerConnection(gatt) ?: return
+        if (peer.state == BleConnectionState.READY) {
+            // A later MTU update must not finish another peer's attempt.
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                synchronized(connectionsLock) { peer.mtu = mtu.coerceAtLeast(23) }
+            }
+            return
+        }
+        if (!peer.awaitingMtu || peer.state != BleConnectionState.CONNECTED) return
+        markReady(peer, if (status == BluetoothGatt.GATT_SUCCESS) mtu.coerceAtLeast(23) else 23)
+    }
 
-        Log.d(
-            "MultiHopBLE",
-            "GATT connection requested"
-        )
+    /** Enqueue once; the network executor owns scheduler state. */
+    fun connect(device: BluetoothDevice) {
+        val address = device.address
+        val existing = synchronized(connectionsLock) { connections[address] }
+        if (existing != null) {
+            onPeerStateChanged?.invoke(address, existing.state)
+            return
+        }
+        if (!scheduler.enqueue(address)) {
+            onPeerStateChanged?.invoke(address, BleConnectionState.QUEUED)
+            return
+        }
+        queuedDevices[address] = device
+        Log.d("MultiHopBLE", "Peer QUEUED: $address, pending=${scheduler.pendingCount}")
+        onPeerStateChanged?.invoke(address, BleConnectionState.QUEUED)
+        refreshOverallState()
+        startNextConnection()
+    }
+
+    private fun startNextConnection() {
+        val attempt = scheduler.takeNext() ?: return
+        val address = attempt.address
+        val device = queuedDevices.remove(address)
+        if (device == null) {
+            scheduler.finish(attempt)
+            postGattEvent { startNextConnection() }
+            refreshOverallState()
+            onPeerStateChanged?.invoke(address, BleConnectionState.DISCONNECTED)
+            return
+        }
+        val peer = PeerConnection(device, attempt)
+        synchronized(connectionsLock) { connections[address] = peer }
+        refreshOverallState()
+        onPeerStateChanged?.invoke(address, BleConnectionState.CONNECTING)
+        Log.d("MultiHopBLE", "Peer CONNECTING: $address")
+
+        try {
+            if (ActivityCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                Log.e("MultiHopBLE", "BLUETOOTH_CONNECT permission missing")
+                closePeer(peer)
+                return
+            }
+            peer.connectionTimeout = executor.schedule(Runnable {
+                if (scheduler.activeAttempt === attempt) {
+                    Log.w("MultiHopBLE", "GATT connection timed out: $address")
+                    closePeer(peer)
+                }
+            }, CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            val gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            if (gatt == null) {
+                Log.e("MultiHopBLE", "connectGatt returned null: $address")
+                closePeer(peer)
+                return
+            }
+            synchronized(connectionsLock) {
+                peer.gatt = gatt
+                bluetoothGatt = gatt
+            }
+            Log.d("MultiHopBLE", "GATT connection requested: $address")
+        } catch (e: Exception) {
+            Log.e("MultiHopBLE", "GATT connection could not start: $address", e)
+            closePeer(peer)
+        }
     }
 
     /*
@@ -1407,21 +811,6 @@ class BleGattClient(
     }
 
     /*
-     * Mevcut tek bağlantılı kodla uyumluluğu korur.
-     *
-     * disconnect() ve bağlantı callback'leri
-     * şimdilik bu fonksiyonu kullanmaya devam eder.
-     */
-    private fun clearWriteQueue() {
-
-        val gatt = bluetoothGatt ?: return
-        val peer = findPeerConnection(gatt) ?: return
-
-        clearWriteQueue(peer)
-    }
-
-
-    /*
      * Metin mesajlarını göndermek için yardımcı fonksiyon.
      *
     * Metni UTF-8 formatında byte dizisine dönüştürür
@@ -1444,142 +833,26 @@ class BleGattClient(
      * kuyrukları korunur.
      */
     fun disconnect(deviceAddress: String) {
-
-        /*
-         * Android 12 (API 31) ve üzerindeki cihazlarda
-         * GATT bağlantısını kapatmak için
-         * BLUETOOTH_CONNECT izni gereklidir.
-         *
-         * İzin yoksa SecurityException oluşmasını
-         * önlemek için işlemi başlatmıyoruz.
-         */
-        if (ActivityCompat.checkSelfPermission(
-                context,
-                Manifest.permission.BLUETOOTH_CONNECT
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-
-            Log.e(
-                "MultiHopBLE",
-                "Cannot disconnect peer: BLUETOOTH_CONNECT permission missing"
-            )
-
+        if (scheduler.cancelPending(deviceAddress)) {
+            queuedDevices.remove(deviceAddress)
+            refreshOverallState()
+            onPeerStateChanged?.invoke(deviceAddress, BleConnectionState.DISCONNECTED)
             return
         }
-
-        // Belirtilen cihazın bağlantısını bul.
-        val peer = synchronized(connectionsLock) {
-            connections[deviceAddress]
-        }
-
-        // Böyle bir bağlantı yoksa işlem yapma.
-        if (peer == null) {
-
-            Log.w(
-                "MultiHopBLE",
-                "Disconnect ignored: Peer not found: $deviceAddress"
-            )
-
-            return
-        }
-
-        // Yalnızca bu cihazın bekleyen mesajlarını temizle.
-        clearWriteQueue(peer)
-
-        Log.d(
-            "MultiHopBLE",
-            "Disconnect requested for peer: $deviceAddress"
-        )
-
-        // GATT bağlantısını kapatma isteği gönder.
-        // DISCONNECTED olayı mevcut GATT callback'inde işlenir.
-        peer.gatt?.disconnect()
+        val peer = synchronized(connectionsLock) { connections[deviceAddress] } ?: return
+        closePeer(peer)
     }
 
-    /*
-     * Aktif bütün GATT Client bağlantılarını kapatır.
-     *
-     * Çoklu bağlantıda artık yalnızca bluetoothGatt
-     * değişkenindeki son cihazı kapatmak yeterli değil.
-     *
-     * connections haritasındaki bütün cihazların
-     * bağlantılarını ayrı ayrı kapatıyoruz.
-     */
+    /** Cancel all queued attempts before closing connections. */
     fun disconnect() {
-
-        /*
-         * Bluetooth bağlantı iznini kontrol et.
-         */
-        if (ActivityCompat.checkSelfPermission(
-                context,
-                Manifest.permission.BLUETOOTH_CONNECT
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-
-            Log.e(
-                "MultiHopBLE",
-                "Cannot disconnect: BLUETOOTH_CONNECT permission missing"
-            )
-
-            return
+        val queuedAddresses = queuedDevices.keys.toList()
+        scheduler.reset()
+        queuedDevices.clear()
+        val peers = synchronized(connectionsLock) { connections.values.toList() }
+        peers.forEach { closePeer(it) }
+        queuedAddresses.forEach { address ->
+            onPeerStateChanged?.invoke(address, BleConnectionState.DISCONNECTED)
         }
-
-        /*
-         * Bağlı veya bağlanmakta olan cihazların
-         * listesinin bir kopyasını alıyoruz.
-         *
-         * Callback'ler connections haritasını
-         * değiştirebileceği için doğrudan harita
-         * üzerinde dolaşmıyoruz.
-         *
-         * Aynı zamanda yeni mesaj gönderilmesini
-         * engellemek için durumlarını DISCONNECTED yapıyoruz.
-         */
-        val peers = synchronized(connectionsLock) {
-
-            connections.values.toList().also { peerList ->
-
-                peerList.forEach { peer ->
-                    peer.state = BleConnectionState.DISCONNECTED
-                }
-            }
-        }
-
-        /*
-         * Kapatılacak bağlantı yoksa işlem yapma.
-         */
-        if (peers.isEmpty()) {
-
-            Log.d(
-                "MultiHopBLE",
-                "No active GATT connections to disconnect"
-            )
-
-            return
-        }
-
-        /*
-         * Her cihazın kuyruğunu temizle ve
-         * GATT bağlantısını kapatmayı iste.
-         */
-        peers.forEach { peer ->
-
-            // Yalnızca bu cihazın mesaj kuyruğunu temizle.
-            clearWriteQueue(peer)
-
-            val gatt = peer.gatt
-
-            if (gatt != null) {
-
-                Log.d(
-                    "MultiHopBLE",
-                    "GATT disconnection requested for ${peer.device.address}"
-                )
-
-                // Android bağlantıyı asenkron olarak kapatır.
-                gatt.disconnect()
-            }
-        }
+        refreshOverallState()
     }
-
 }

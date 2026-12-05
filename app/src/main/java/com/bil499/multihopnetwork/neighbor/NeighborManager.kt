@@ -64,6 +64,9 @@ class NeighborManager(
         // connect() çağrıldı, READY veya DISCONNECTED henüz gelmedi.
         var connectRequestedAt: Long? = null
 
+        // Bağlantı isteği BLE scheduler içerisinde sıra bekliyor.
+        var connectionQueued = false
+
         var lastHelloAt: Long? = null
 
         // INACTIVE ile DISCOVERED/CONNECTED'ı ayırmak için.
@@ -174,9 +177,15 @@ class NeighborManager(
     /*
      * Bizim açtığımız bir bağlantının durumu değişti.
      */
-    fun onPeerStateChanged(address: String, state: BleConnectionState) {
 
-        val entry = entries.values.firstOrNull { it.sendAddress == address }
+    fun onPeerStateChanged(
+        address: String,
+        state: BleConnectionState
+    ) {
+
+        val entry = entries.values.firstOrNull {
+            it.sendAddress == address
+        }
 
         if (entry == null) {
             log("State $state for unknown address $address ignored")
@@ -187,24 +196,50 @@ class NeighborManager(
 
         when (state) {
 
+            BleConnectionState.QUEUED -> {
+
+                if (!entry.linkReady &&
+                    entry.connectRequestedAt != null
+                ) {
+                    entry.connectionQueued = true
+                }
+
+                return
+            }
+
+            BleConnectionState.CONNECTING -> {
+
+                if (entry.connectionQueued) {
+
+                    entry.connectionQueued = false
+
+                    // Timeout starts when the actual attempt begins.
+                    entry.connectRequestedAt = time
+                }
+
+                return
+            }
+
+            BleConnectionState.CONNECTED -> return
+
             BleConnectionState.READY -> {
+
                 entry.linkReady = true
                 entry.linkReadyAt = time
                 entry.connectRequestedAt = null
+                entry.connectionQueued = false
 
                 // HELLO'yu 3 saniye beklemeden hemen gönder.
                 sendHello(address)
             }
 
             BleConnectionState.DISCONNECTED -> {
+
                 entry.linkReady = false
                 entry.linkReadyAt = null
                 entry.connectRequestedAt = null
+                entry.connectionQueued = false
             }
-
-            // Ara durumlar tabloyu değiştirmez.
-            BleConnectionState.CONNECTING,
-            BleConnectionState.CONNECTED -> return
         }
 
         updateState(entry, time)
@@ -305,13 +340,18 @@ class NeighborManager(
              * bağlanmadığı için kapatmazsak bir daha hiç bağlanamayız.
              */
             val requestedAt = entry.connectRequestedAt
+
             if (requestedAt != null &&
+                !entry.connectionQueued &&
                 address != null &&
                 time - requestedAt >= CONNECT_TIMEOUT_MS
             ) {
                 log("Connection to ${hex(entry)} not READY in time, closing")
+
                 transport.disconnect(address)
+
                 entry.connectRequestedAt = null
+                entry.connectionQueued = false
             }
 
             /*
@@ -379,6 +419,7 @@ class NeighborManager(
     /*
      * Bağlantı yoksa ve bağlanma denemesi sürmüyorsa bağlan.
      */
+
     private fun connectIfNeeded(entry: Entry, time: Long) {
 
         val address = entry.sendAddress ?: return
@@ -387,8 +428,11 @@ class NeighborManager(
             return
         }
 
+        entry.connectionQueued = false
         entry.connectRequestedAt = time
+
         log("Connecting to ${hex(entry)} at $address")
+
         transport.connect(address)
     }
 
@@ -470,6 +514,7 @@ class NeighborManager(
     /*
      * Açık veya açılmakta olan bağlantıyı kapatır.
      */
+
     private fun closeLink(entry: Entry) {
 
         val address = entry.sendAddress ?: return
@@ -481,6 +526,7 @@ class NeighborManager(
         entry.linkReady = false
         entry.linkReadyAt = null
         entry.connectRequestedAt = null
+        entry.connectionQueued = false
     }
 
     /*
@@ -498,6 +544,8 @@ class NeighborManager(
                 other.linkReady = false
                 other.linkReadyAt = null
                 other.connectRequestedAt = null
+                other.connectionQueued = false
+
                 updateState(other, time)
             }
         }

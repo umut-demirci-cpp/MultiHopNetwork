@@ -395,4 +395,113 @@ class NeighborManagerTest {
 
         assertEquals(listOf(b, c), manager.activeNeighbors().map { it.nodeId })
     }
+
+
+    @Test
+    fun queuedConnection_doesNotTimeOutWhileWaiting() {
+
+        manager.start()
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.QUEUED
+        )
+
+        executor.advanceBy(10_000L)
+
+        // Cihaz hâlâ menzilimizde.
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        executor.advanceBy(10_000L)
+
+        assertTrue(transport.disconnects.isEmpty())
+
+        // Tekrarlanan scan yeni bağlantı isteği oluşturmamalı.
+        assertEquals(listOf(bOut), transport.connects)
+    }
+
+
+    @Test
+    fun queuedConnection_timeoutStartsWhenConnecting() {
+
+        manager.start()
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.QUEUED
+        )
+
+        executor.advanceBy(20_000L)
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        assertTrue(transport.disconnects.isEmpty())
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.CONNECTING
+        )
+
+        executor.advanceBy(14_000L)
+
+        assertTrue(transport.disconnects.isEmpty())
+
+        executor.advanceBy(1_000L)
+
+        assertEquals(listOf(bOut), transport.disconnects)
+    }
+
+
+    @Test
+    fun queuedConnection_isCancelledWhenNeighborExpires() {
+
+        manager.start()
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.QUEUED
+        )
+
+        executor.advanceBy(29_000L)
+
+        assertTrue(transport.disconnects.isEmpty())
+
+        executor.advanceBy(1_000L)
+
+        assertEquals(listOf(bOut), transport.disconnects)
+
+        assertTrue(manager.snapshot().isEmpty())
+    }
+
+
+    @Test
+    fun queuedConnection_canRetryAfterDisconnect() {
+
+        manager.start()
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.QUEUED
+        )
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.DISCONNECTED
+        )
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        assertEquals(
+            listOf(bOut, bOut),
+            transport.connects
+        )
+    }
 }

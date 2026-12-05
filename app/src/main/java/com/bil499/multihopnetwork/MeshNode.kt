@@ -239,24 +239,23 @@ class MeshNode(context: Context) {
      * Daha önce MainActivity içerisinde yaptığımız
      * işlemleri artık MeshNode yönetecek.
      */
-    private fun createBleTransport(): AndroidBleTransport {
+    private fun createBleTransport(
+        executor: ScheduledExecutorService
+    ): AndroidBleTransport {
 
-        // BLE iletişiminin ortak yönetim nesnesi.
         val bleTransport = AndroidBleTransport(appContext)
 
-        // Diğer cihazlara bağlanmak ve veri göndermek için.
-        val gattClient = BleGattClient(appContext)
+        val gattClient = BleGattClient(
+            appContext,
+            executor
+        )
 
-        // Diğer cihazlardan gelen verileri almak için.
         val gattServer = BleGattServer(appContext)
 
-        // GATT Client'ı Transport katmanına bağla.
         bleTransport.attachGattClient(gattClient)
 
-        // GATT Server'ı Transport katmanına bağla.
         bleTransport.attachGattServer(gattServer)
 
-        // Hazırlanan BLE Transport nesnesini döndür.
         return bleTransport
     }
 
@@ -525,7 +524,7 @@ class MeshNode(context: Context) {
             try {
 
                 // 1. BLE katmanını oluştur.
-                val ble = createBleTransport()
+                val ble = createBleTransport(executor)
                 transport = ble
 
                 // 2. Neighbor Discovery modülünü oluştur.
