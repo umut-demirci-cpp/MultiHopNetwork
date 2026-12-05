@@ -14,7 +14,7 @@ Kullanım (proje kökünden):
     python3 tools/icon_generator.py app/src/main/res/drawable [önizleme.svg]
 
 Üretilen dosyalar: ic_launcher_foreground.xml, ic_launcher_background.xml,
-ic_launcher_monochrome.xml. Renk veya şekil değişikliği bu dosyada yapılır.
+ic_launcher_monochrome.xml ve başlıktaki ic_logo.xml. Renk veya şekil değişikliği bu dosyada yapılır.
 """
 import math, sys
 
@@ -79,16 +79,25 @@ fills = [
     "M" + " L".join(pt(*q) for q in ARROW) + " Z",
 ]
 
-def vector(color):
+def vector(color, crop=None):
+    """crop: (x0, y0, x1, y1) verilirse çizim yalnız logonun çevresine kırpılır."""
+    if crop:
+        x0, y0, x1, y1 = crop
+        w, h = x1 - x0, y1 - y0
+        size = (f"{f(w * 24 / h)}dp", "24dp", f(w), f(h))
+    else:
+        size = ("108dp", "108dp", "108", "108")
     lines = [
         '<?xml version="1.0" encoding="utf-8"?>',
         "<!-- tools/icon_generator.py tarafından üretildi; elle düzenlemeyin. -->",
         '<vector xmlns:android="http://schemas.android.com/apk/res/android"',
-        '    android:width="108dp"',
-        '    android:height="108dp"',
-        '    android:viewportWidth="108"',
-        '    android:viewportHeight="108">',
+        f'    android:width="{size[0]}"',
+        f'    android:height="{size[1]}"',
+        f'    android:viewportWidth="{size[2]}"',
+        f'    android:viewportHeight="{size[3]}">',
     ]
+    if crop:
+        lines.append(f'    <group android:translateX="{f(-crop[0])}" android:translateY="{f(-crop[1])}">')
     for d, cap in strokes:
         lines += [
             "    <path",
@@ -103,12 +112,21 @@ def vector(color):
             f'        android:pathData="{d}"',
             f'        android:fillColor="{color}" />',
         ]
+    if crop:
+        lines.append("    </group>")
     lines.append("</vector>")
     return "\n".join(lines) + "\n"
 
 open(f"{out}/ic_launcher_foreground.xml", "w").write(vector(LOGO_COLOR))
 # Tema ikonları (Android 13+): sistem bu şekli kendi rengiyle boyar.
 open(f"{out}/ic_launcher_monochrome.xml", "w").write(vector(LOGO_COLOR))
+
+# Uygulama içindeki başlık için kenar boşluğu olmayan logo.
+# Compose'da tint ile boyanır, koyu temada da görünür.
+LOGO_BOX = (133, 125, 890, 898)        # 1024'lük çizimde logonun sınırları
+x0, y0 = p(LOGO_BOX[0], LOGO_BOX[1])
+x1, y1 = p(LOGO_BOX[2], LOGO_BOX[3])
+open(f"{out}/ic_logo.xml", "w").write(vector(LOGO_COLOR, (x0, y0, x1, y1)))
 
 background = f"""<?xml version="1.0" encoding="utf-8"?>
 <!-- tools/icon_generator.py tarafından üretildi; elle düzenlemeyin. -->
