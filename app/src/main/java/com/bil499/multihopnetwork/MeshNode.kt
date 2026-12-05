@@ -136,6 +136,13 @@ class MeshNode(context: Context) {
     private var stopping: Boolean = false
 
     /*
+    * Ağın başlatma işlemlerinin tamamlanıp
+    * tamamlanmadığını belirtir.
+    */
+    @Volatile
+    private var networkReady: Boolean = false
+
+    /*
      * Her yeni ağ oturumunda artırılır.
      *
      * Önceki ağ oturumundan kalan ekran
@@ -502,6 +509,7 @@ class MeshNode(context: Context) {
 
         val executor = createNetworkExecutor()
 
+        networkReady = false
         networkExecutor = executor
 
         // Yeni bir ağ oturumu başlatılıyor.
@@ -559,21 +567,79 @@ class MeshNode(context: Context) {
                     executor
                 )
 
-                // 7. BLE servislerini başlat.
-                ble.startGattServer()
-                ble.startAdvertising(myId)
-                ble.startScanning()
-
-                // 8. Ağ modüllerini başlat.
-                neighbors.start()
-                routing.start()
-
-                // 9. Otomatik ekran güncellemelerini başlat.
-                startSnapshotUpdates(executor)
-
                 Log.d(
                     "MultiHopNode",
-                    "Mesh network started"
+                    "Waiting for GATT Server readiness"
+                )
+
+                awaitGattStartup(
+                    executor = executor,
+                    timeoutMs = GATT_STARTUP_TIMEOUT_MS,
+
+                    startServer = { onResult ->
+                        ble.startGattServer(onResult)
+                    },
+
+                    postEvent = { action ->
+                        postBleEvent(executor, action)
+                    },
+
+                    onResult = { result ->
+
+                        when (result) {
+
+                            GattStartupResult.READY -> {
+                                try {
+                                    Log.d(
+                                        "MultiHopNode",
+                                        "GATT Server ready, starting network services"
+                                    )
+
+                                    ble.startAdvertising(myId)
+                                    ble.startScanning()
+
+                                    neighbors.start()
+                                    routing.start()
+
+                                    networkReady = true
+
+                                    startSnapshotUpdates(executor)
+
+                                    Log.d(
+                                        "MultiHopNode",
+                                        "Mesh network started"
+                                    )
+
+                                } catch (e: Exception) {
+                                    Log.e(
+                                        "MultiHopNode",
+                                        "Mesh network startup failed",
+                                        e
+                                    )
+
+                                    cleanupNetwork(executor)
+                                }
+                            }
+
+                            GattStartupResult.FAILED -> {
+                                Log.e(
+                                    "MultiHopNode",
+                                    "GATT Server startup failed"
+                                )
+
+                                cleanupNetwork(executor)
+                            }
+
+                            GattStartupResult.TIMEOUT -> {
+                                Log.e(
+                                    "MultiHopNode",
+                                    "GATT Server startup timed out"
+                                )
+
+                                cleanupNetwork(executor)
+                            }
+                        }
+                    }
                 )
 
             } catch (e: Exception) {
@@ -627,6 +693,7 @@ class MeshNode(context: Context) {
     ) {
 
         stopping = true
+        networkReady = false
 
         try {
 
@@ -746,7 +813,7 @@ class MeshNode(context: Context) {
         // Ağ başlatılmamışsa mesaj gönderme.
         val executor = networkExecutor
 
-        if (executor == null || stopping) {
+        if (executor == null || stopping || !networkReady) {
 
             Log.w(
                 "MultiHopNode",
@@ -759,6 +826,10 @@ class MeshNode(context: Context) {
         // Mesaj gönderme işlemini ortak ağ
         // iş parçacığına aktar.
         postBleEvent(executor) {
+
+            if (!networkReady) {
+                return@postBleEvent
+            }
 
             val forwarding = forwardingManager
 
@@ -842,7 +913,7 @@ class MeshNode(context: Context) {
         // Bütün bilgileri tek bir veri yapısında topla.
         return MeshSnapshot(
             myId = myId,
-            running = networkExecutor != null && !stopping,
+            running = networkReady && !stopping,
             neighbors = neighbors,
             routes = routes,
             knownDestinations = knownDestinations,
@@ -950,5 +1021,10 @@ class MeshNode(context: Context) {
             // Zaman birimi milisaniye.
             TimeUnit.MILLISECONDS
         )
+    }
+
+    companion object {
+
+        private const val GATT_STARTUP_TIMEOUT_MS = 15_000L
     }
 }

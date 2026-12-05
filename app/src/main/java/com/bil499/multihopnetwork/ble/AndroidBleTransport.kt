@@ -570,7 +570,8 @@ class AndroidBleTransport(
     /*
     * Transport üzerinden GATT Server'ı başlatır.
     */
-    override fun startGattServer() {
+
+    override fun startGattServer(onResult: (Boolean) -> Unit) {
 
         val server = gattServer
 
@@ -579,6 +580,8 @@ class AndroidBleTransport(
                 "MultiHopBLE",
                 "Cannot start GATT Server: Server not attached"
             )
+
+            onResult(false)
             return
         }
 
@@ -587,7 +590,7 @@ class AndroidBleTransport(
             "Transport starting GATT Server"
         )
 
-        server.startServer()
+        server.startServer(onResult)
     }
 
     /*

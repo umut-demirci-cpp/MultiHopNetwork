@@ -77,6 +77,10 @@ class BleGattServer(
      */
     private var gattServer: BluetoothGattServer? = null
 
+    private var pendingStartupResult: ((Boolean) -> Unit)? = null
+
+    private var activeServerCallback: BluetoothGattServerCallback? = null
+
 
     /*
      * GATT Server üzerinde gerçekleşen olayları takip eder.
@@ -84,7 +88,7 @@ class BleGattServer(
      * Bir servis eklendiğinde Android bize onServiceAdded()
      * fonksiyonu üzerinden işlemin sonucunu bildirir.
      */
-    private val gattServerCallback =
+    private fun createGattServerCallback(): BluetoothGattServerCallback =
         object : BluetoothGattServerCallback() {
 
             override fun onServiceAdded(
@@ -93,24 +97,25 @@ class BleGattServer(
             ) {
                 super.onServiceAdded(status, service)
 
-                /*
-                 * GATT_SUCCESS, servisin başarıyla
-                 * GATT Server'a eklendiğini gösterir.
-                 */
-                if (status == android.bluetooth.BluetoothGatt.GATT_SUCCESS) {
+                if (service.uuid != SERVICE_UUID) {
+                    return
+                }
 
+                val success = status == BluetoothGatt.GATT_SUCCESS
+
+                if (success) {
                     Log.d(
                         "MultiHopBLE",
                         "GATT Service added successfully: ${service.uuid}"
                     )
-
                 } else {
-
                     Log.e(
                         "MultiHopBLE",
                         "GATT Service adding failed: $status"
                     )
                 }
+
+                completeStartup(this, success)
             }
 
             /*
@@ -129,6 +134,14 @@ class BleGattServer(
                 offset: Int,
                 value: ByteArray
             ) {
+                val server = synchronized(this@BleGattServer) {
+                    if (activeServerCallback !== this) {
+                        return
+                    }
+
+                    gattServer ?: return
+                }
+
                 super.onCharacteristicWriteRequest(
                     device,
                     requestId,
@@ -216,7 +229,7 @@ class BleGattServer(
                         ) == PackageManager.PERMISSION_GRANTED
                     ) {
 
-                        gattServer?.sendResponse(
+                        server.sendResponse(
                             device,
                             requestId,
                             status,
@@ -233,6 +246,56 @@ class BleGattServer(
             }
         }
 
+    private fun completeStartup(
+        source: BluetoothGattServerCallback,
+        success: Boolean
+    ) {
+        val callback = synchronized(this) {
+
+            // Ignore callbacks from previous server sessions.
+            if (activeServerCallback !== source) {
+                return
+            }
+
+            val result = pendingStartupResult ?: return
+
+            // Complete the startup only once.
+            pendingStartupResult = null
+
+            if (!success) {
+                closeServerLocked()
+            }
+
+            result
+        }
+
+        callback(success)
+    }
+
+    private fun closeServerLocked() {
+
+        activeServerCallback = null
+        pendingStartupResult = null
+
+        val server = gattServer
+        gattServer = null
+
+        try {
+            server?.close()
+        } catch (e: SecurityException) {
+            Log.w(
+                "MultiHopBLE",
+                "Cannot close GATT Server: permission denied",
+                e
+            )
+        } catch (e: Exception) {
+            Log.w(
+                "MultiHopBLE",
+                "GATT Server close failed",
+                e
+            )
+        }
+    }
 
     /*
      * Bu cihaz üzerinde GATT Server'ı başlatır.
@@ -245,12 +308,12 @@ class BleGattServer(
      *
      * yapısını oluşturuyoruz.
      */
-    fun startServer() {
 
-        /*
-         * Android 12 ve üzerindeki cihazlarda GATT işlemleri için
-         * BLUETOOTH_CONNECT izni gerekir.
-         */
+    @Synchronized
+    fun startServer(onResult: (Boolean) -> Unit = {}) {
+
+        closeServerLocked()
+
         if (ActivityCompat.checkSelfPermission(
                 context,
                 Manifest.permission.BLUETOOTH_CONNECT
@@ -260,88 +323,40 @@ class BleGattServer(
                 "MultiHopBLE",
                 "BLUETOOTH_CONNECT permission missing"
             )
+
+            onResult(false)
             return
         }
 
+        val callback = createGattServerCallback()
 
-        /*
-         * GATT Server yeniden başlatılmadan önce
-         * eski bir Server nesnesi kalıp kalmadığını
-         * kontrol ediyoruz.
-         *
-         * Bluetooth kapatılıp açıldığında eski
-         * GATT Server referansı geçersiz hale
-         * gelmiş olabilir.
-         *
-         * Yeni Server oluşturmadan önce eski
-         * nesnenin kaynaklarını serbest bırakıyoruz.
-         */
-        if (gattServer != null) {
+        activeServerCallback = callback
+        pendingStartupResult = onResult
 
-            Log.d(
-                "MultiHopBLE",
-                "Closing previous GATT Server before restart"
-            )
-
-            try {
-                gattServer?.close()
-            } catch (e: Exception) {
-                Log.w(
-                    "MultiHopBLE",
-                    "Previous GATT Server close failed",
-                    e
-                )
-            } finally {
-                gattServer = null
-            }
-        }
-
-
-        /*
-         * Android üzerinde GATT Server açılır.
-         *
-         * Server üzerinde gerçekleşen olaylar
-         * gattServerCallback'e gönderilir.
-         */
-        gattServer =
-            bluetoothManager.openGattServer(
+        try {
+            val server = bluetoothManager.openGattServer(
                 context,
-                gattServerCallback
+                callback
             )
 
-        if (gattServer == null) {
-            Log.e(
-                "MultiHopBLE",
-                "GATT Server could not be opened"
-            )
-            return
-        }
+            if (server == null) {
+                Log.e(
+                    "MultiHopBLE",
+                    "GATT Server could not be opened"
+                )
 
+                completeStartup(callback, false)
+                return
+            }
 
-        /*
-         * Projemize ait primary GATT Service oluşturulur.
-         */
-        val service =
-            BluetoothGattService(
+            gattServer = server
+
+            val service = BluetoothGattService(
                 SERVICE_UUID,
                 BluetoothGattService.SERVICE_TYPE_PRIMARY
             )
 
-
-        /*
-         * Veri göndermek/almak için kullanılacak Characteristic.
-         *
-         * PROPERTY_WRITE:
-         * Client bu alana veri yazabilir.
-         *
-         * PROPERTY_READ:
-         * Client bu alandaki veriyi okuyabilir.
-         *
-         * PERMISSION_WRITE / READ:
-         * Characteristic üzerinde bu işlemlere izin verir.
-         */
-        val characteristic =
-            BluetoothGattCharacteristic(
+            val characteristic = BluetoothGattCharacteristic(
                 CHARACTERISTIC_UUID,
                 BluetoothGattCharacteristic.PROPERTY_WRITE or
                         BluetoothGattCharacteristic.PROPERTY_READ,
@@ -349,48 +364,48 @@ class BleGattServer(
                         BluetoothGattCharacteristic.PERMISSION_READ
             )
 
+            if (!service.addCharacteristic(characteristic)) {
+                Log.e(
+                    "MultiHopBLE",
+                    "GATT Characteristic could not be added"
+                )
 
-        /*
-         * Characteristic'i Service'e ekliyoruz.
-         */
-        service.addCharacteristic(characteristic)
+                completeStartup(callback, false)
+                return
+            }
 
+            if (server.addService(service)) {
+                Log.d(
+                    "MultiHopBLE",
+                    "GATT Service adding started"
+                )
+            } else {
+                Log.e(
+                    "MultiHopBLE",
+                    "GATT Service could not be added"
+                )
 
-        /*
-         * Hazırladığımız Service'i GATT Server'a ekliyoruz.
-         */
-        val serviceAdded =
-            gattServer?.addService(service) ?: false
+                completeStartup(callback, false)
+            }
 
-        if (serviceAdded) {
-            Log.d(
-                "MultiHopBLE",
-                "GATT Service adding started"
-            )
-        } else {
+        } catch (e: Exception) {
             Log.e(
                 "MultiHopBLE",
-                "GATT Service could not be added"
+                "GATT Server startup failed",
+                e
             )
+
+            completeStartup(callback, false)
         }
     }
-
 
     /*
      * GATT Server'ı kapatır ve kullanılan kaynakları serbest bırakır.
      */
+    @Synchronized
     fun stopServer() {
 
-        if (ActivityCompat.checkSelfPermission(
-                context,
-                Manifest.permission.BLUETOOTH_CONNECT
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-
-        gattServer?.close()
-        gattServer = null
+        closeServerLocked()
 
         Log.d(
             "MultiHopBLE",

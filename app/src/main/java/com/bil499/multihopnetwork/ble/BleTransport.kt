@@ -31,11 +31,15 @@ interface BleTransport {
      */
     fun stopScanning()
 
-    /*
-    * Gelen BLE bağlantılarını kabul edebilmek için
-    * GATT Server'ı başlatır.
-    */
-    fun startGattServer()
+    /**
+     * Starts the GATT Server asynchronously.
+     *
+     * onResult(true): GATT Service is ready.
+     * onResult(false): GATT Server startup failed.
+     *
+     * Stopping the server cancels a pending startup.
+     */
+    fun startGattServer(onResult: (Boolean) -> Unit = {})
 
     /*
      * GATT Server'ı kapatır.

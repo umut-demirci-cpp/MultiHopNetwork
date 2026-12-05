@@ -56,7 +56,9 @@ class FakeBleTransport : BleTransport {
 
     override fun startScanning() {}
     override fun stopScanning() {}
-    override fun startGattServer() {}
+    override fun startGattServer(onResult: (Boolean) -> Unit) {
+        onResult(true)
+    }
     override fun stopGattServer() {}
     override fun stopAdvertising() {}
 
