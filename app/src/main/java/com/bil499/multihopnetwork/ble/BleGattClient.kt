@@ -16,6 +16,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import android.bluetooth.BluetoothStatusCodes
 
 /** All public operations are called on the MeshNode network executor.
  * Android GATT callbacks are posted to that same executor before processing.
@@ -60,6 +61,12 @@ class BleGattClient(
         // Timeout of the currently active GATT write operation.
         var writeTimeout: ScheduledFuture<*>? = null
 
+        // Scheduled retry for a write that could not start.
+        var writeRetryTask: ScheduledFuture<*>? = null
+
+        // Number of retries for the current queued packet.
+        var writeRetryCount = 0
+
         // Bu cihazın kuyruğunu koruyan kilit.
         val writeLock = Any()
     }
@@ -98,6 +105,11 @@ class BleGattClient(
     private companion object {
         const val CONNECT_TIMEOUT_MS = 15_000L
         const val WRITE_TIMEOUT_MS = 5_000L
+
+        const val WRITE_RETRY_INITIAL_DELAY_MS = 100L
+        const val MAX_WRITE_RETRIES = 3
+
+        const val LEGACY_WRITE_REJECTED = -1
     }
 
     private fun findPeerConnection(gatt: BluetoothGatt): PeerConnection? =
@@ -675,6 +687,65 @@ class BleGattClient(
 
 
     /**
+     * Retries a write that was not accepted by Android.
+     * The packet remains at the head of the FIFO queue.
+     */
+    private fun scheduleWriteRetry(
+        peer: PeerConnection,
+        gatt: BluetoothGatt
+    ) {
+        if (peer.writeRetryCount >= MAX_WRITE_RETRIES) {
+            Log.e(
+                "MultiHopBLE",
+                "GATT write retry limit reached: ${peer.device.address}"
+            )
+
+            closePeer(peer)
+            return
+        }
+
+        val delay = WRITE_RETRY_INITIAL_DELAY_MS *
+                (1L shl peer.writeRetryCount)
+
+        peer.writeRetryCount++
+
+        synchronized(peer.writeLock) {
+            peer.writeInProgress = false
+        }
+
+        Log.w(
+            "MultiHopBLE",
+            "Retrying GATT write for ${peer.device.address} " +
+                    "in ${delay}ms " +
+                    "(${peer.writeRetryCount}/$MAX_WRITE_RETRIES)"
+        )
+
+        try {
+            peer.writeRetryTask = executor.schedule(
+                Runnable {
+                    peer.writeRetryTask = null
+
+                    if (findPeerConnection(gatt) !== peer) {
+                        return@Runnable
+                    }
+
+                    startNextWrite(peer)
+                },
+                delay,
+                TimeUnit.MILLISECONDS
+            )
+        } catch (e: RejectedExecutionException) {
+            Log.w(
+                "MultiHopBLE",
+                "Cannot schedule GATT write retry",
+                e
+            )
+
+            closePeer(peer)
+        }
+    }
+
+    /**
      * Starts a watchdog for an accepted GATT write operation.
      *
      * A timed-out GATT connection is closed because a late
@@ -721,60 +792,43 @@ class BleGattClient(
      * Her PeerConnection kendi kuyruğunu
      * ve writeInProgress bilgisini kullanır.
      */
+
     private fun startNextWrite(peer: PeerConnection) {
 
-        /*
-         * Bu cihaz hâlâ kayıtlı mı ve
-         * veri göndermeye hazır mı?
-         */
-        val isPeerReady = synchronized(connectionsLock) {
+        val gatt = synchronized(connectionsLock) {
 
-            connections[peer.device.address] === peer &&
-                    peer.state == BleConnectionState.READY
+            if (connections[peer.device.address] !== peer ||
+                peer.state != BleConnectionState.READY
+            ) {
+                return
+            }
+
+            peer.gatt
+
+        } ?: run {
+            Log.e("MultiHopBLE", "Peer GATT connection missing")
+            closePeer(peer)
+            return
         }
-
 
         val data = synchronized(peer.writeLock) {
 
-            // Yazma devam ediyorsa veya kuyruk boşsa bekle.
-            if (peer.writeInProgress || peer.writeQueue.isEmpty()) {
+            // Do not start another write while waiting for
+            // a callback or a scheduled retry.
+            if (peer.writeInProgress ||
+                peer.writeRetryTask != null ||
+                peer.writeQueue.isEmpty()
+            ) {
                 return
             }
 
-            /*
-             * Şimdilik tek bağlantılı mevcut READY kontrolünü
-             * koruyoruz. Çoklu bağlantı etkinleştirildiğinde
-             * bu kontrol cihaz bazlı olacak.
-             */
-            if (!isPeerReady) {
-                peer.writeQueue.clear()
-                return
-            }
+            // Keep the packet queued until Android accepts it.
+            val nextPacket = peer.writeQueue.peekFirst()
+                ?: return
 
-            // Bu cihazda bir yazma işlemi başlıyor.
             peer.writeInProgress = true
 
-            // FIFO: Kuyruğa ilk eklenen mesajı al.
-            peer.writeQueue.removeFirst()
-        }
-
-        // Mesajın gönderileceği cihazın GATT bağlantısı.
-        val gatt = peer.gatt
-
-        if (gatt == null) {
-            clearWriteQueue(peer)
-            Log.e("MultiHopBLE", "Peer GATT connection missing")
-            return
-        }
-
-        /*
-         * Bu bağlantı hâlâ connections haritasında mı?
-         * Silinmiş eski bir bağlantıya veri göndermiyoruz.
-         */
-        if (findPeerConnection(gatt) !== peer) {
-            clearWriteQueue(peer)
-            Log.w("MultiHopBLE", "Cannot write to removed peer")
-            return
+            nextPacket
         }
 
         if (ActivityCompat.checkSelfPermission(
@@ -782,68 +836,118 @@ class BleGattClient(
                 Manifest.permission.BLUETOOTH_CONNECT
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            clearWriteQueue(peer)
             Log.e("MultiHopBLE", "Bluetooth permission missing")
+
+            closePeer(peer)
             return
         }
 
-        val characteristic = gatt
-            .getService(SERVICE_UUID)
-            ?.getCharacteristic(CHARACTERISTIC_UUID)
+        val result = try {
 
-        if (characteristic == null) {
-            clearWriteQueue(peer)
-            Log.e("MultiHopBLE", "GATT characteristic not found")
-            return
-        }
+            val characteristic = gatt
+                .getService(SERVICE_UUID)
+                ?.getCharacteristic(CHARACTERISTIC_UUID)
 
-        /*
-         * Android sürümüne uygun GATT Write
-         * işlemini başlatıyoruz.
-         */
-        val result = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            if (characteristic == null) {
+                Log.e(
+                    "MultiHopBLE",
+                    "GATT characteristic not found"
+                )
 
-            gatt.writeCharacteristic(
-                characteristic,
-                data,
-                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            )
+                closePeer(peer)
+                return
+            }
 
-        } else {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
 
-            @Suppress("DEPRECATION")
-            characteristic.value = data
+                gatt.writeCharacteristic(
+                    characteristic,
+                    data,
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                )
 
-            characteristic.writeType =
-                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            } else {
 
-            @Suppress("DEPRECATION")
-            val started = gatt.writeCharacteristic(characteristic)
+                @Suppress("DEPRECATION")
+                characteristic.value = data
 
-            if (started) 0 else -1
-        }
+                characteristic.writeType =
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
 
-        if (result == 0) {
+                @Suppress("DEPRECATION")
+                val started =
+                    gatt.writeCharacteristic(characteristic)
 
-            startWriteTimeout(peer, gatt)
+                if (started) {
+                    BluetoothStatusCodes.SUCCESS
+                } else {
+                    LEGACY_WRITE_REJECTED
+                }
+            }
 
-            Log.d(
-                "MultiHopBLE",
-                "GATT peer write requested: ${peer.device.address}, ${data.size} bytes"
-            )
-
-        } else {
-
+        } catch (e: SecurityException) {
             Log.e(
                 "MultiHopBLE",
-                "GATT peer write could not start: $result"
+                "GATT write permission denied",
+                e
             )
 
-            // Başlatılamayan işlem için callback gelmeyebilir.
-            clearWriteQueue(peer)
+            closePeer(peer)
+            return
+
+        } catch (e: Exception) {
+            Log.e(
+                "MultiHopBLE",
+                "GATT write could not start",
+                e
+            )
+
+            closePeer(peer)
+            return
+        }
+
+        when (result) {
+
+            BluetoothStatusCodes.SUCCESS -> {
+
+                synchronized(peer.writeLock) {
+                    // Android accepted the write.
+                    peer.writeQueue.removeFirst()
+                    peer.writeRetryCount = 0
+                }
+
+                try {
+                    startWriteTimeout(peer, gatt)
+                } catch (e: RejectedExecutionException) {
+                    closePeer(peer)
+                    return
+                }
+
+                Log.d(
+                    "MultiHopBLE",
+                    "GATT peer write requested: " +
+                            "${peer.device.address}, ${data.size} bytes"
+                )
+            }
+
+            BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY,
+            LEGACY_WRITE_REJECTED -> {
+
+                scheduleWriteRetry(peer, gatt)
+            }
+
+            else -> {
+
+                Log.e(
+                    "MultiHopBLE",
+                    "GATT write rejected: " +
+                            "${peer.device.address}, status=$result"
+                )
+
+                closePeer(peer)
+            }
         }
     }
-
 
     /*
      * Bekleyen GATT mesajlarını temizler.
@@ -861,12 +965,18 @@ class BleGattClient(
      * cihazların kuyrukları etkilenmemelidir.
      */
 
+
     private fun clearWriteQueue(peer: PeerConnection) {
 
         synchronized(peer.writeLock) {
 
             peer.writeTimeout?.cancel(false)
             peer.writeTimeout = null
+
+            peer.writeRetryTask?.cancel(false)
+            peer.writeRetryTask = null
+
+            peer.writeRetryCount = 0
 
             Log.d(
                 "MultiHopBLE",

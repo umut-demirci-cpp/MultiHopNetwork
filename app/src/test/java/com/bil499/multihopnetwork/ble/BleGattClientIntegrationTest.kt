@@ -22,6 +22,7 @@ import org.mockito.Mockito.*
 import java.util.UUID
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import android.bluetooth.BluetoothStatusCodes
 
 @Suppress("DEPRECATION")
 class BleGattClientIntegrationTest {
@@ -172,6 +173,68 @@ class BleGattClientIntegrationTest {
         )
 
         clock.advanceBy(0L)
+    }
+
+    private fun stubWriteResults(
+        peer: Peer,
+        vararg results: Int
+    ) {
+        val characteristic = peer.gatt
+            .getService(serviceUuid)!!
+            .getCharacteristic(characteristicUuid)!!
+
+        val legacyResults = results.map {
+            it == BluetoothStatusCodes.SUCCESS
+        }
+
+        `when`(
+            peer.gatt.writeCharacteristic(characteristic)
+        ).thenReturn(
+            legacyResults.first(),
+            *legacyResults.drop(1).toTypedArray()
+        )
+
+        `when`(
+            peer.gatt.writeCharacteristic(
+                eq(characteristic),
+                any(ByteArray::class.java),
+                eq(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            )
+        ).thenReturn(
+            results.first(),
+            *results.drop(1).toTypedArray()
+        )
+    }
+
+    private fun attemptedPayloads(peer: Peer): List<Int> {
+
+        val characteristic = peer.gatt
+            .getService(serviceUuid)!!
+            .getCharacteristic(characteristicUuid)!!
+
+        val modernWrites = mockingDetails(peer.gatt)
+            .invocations
+            .filter {
+                it.method.name == "writeCharacteristic" &&
+                        it.arguments.size == 3
+            }
+
+        if (modernWrites.isNotEmpty()) {
+            return modernWrites.map {
+                (it.arguments[1] as ByteArray)[0].toInt()
+            }
+        }
+
+        return mockingDetails(characteristic)
+            .invocations
+            .filter {
+                it.method.name == "setValue" &&
+                        it.arguments.size == 1 &&
+                        it.arguments[0] is ByteArray
+            }
+            .map {
+                (it.arguments[0] as ByteArray)[0].toInt()
+            }
     }
 
     @Test
@@ -539,5 +602,228 @@ class BleGattClientIntegrationTest {
             BleConnectionState.READY,
             lastState(retry)
         )
+    }
+
+    @Test
+    fun busyWrite_retriesWithoutLosingFifoQueue() {
+
+        val b = peer("B")
+
+        connect(b)
+        ready(b)
+
+        stubWriteResults(
+            b,
+            BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY,
+            BluetoothStatusCodes.SUCCESS
+        )
+
+        runOnNetwork {
+            assertTrue(client.sendBytesTo("B", byteArrayOf(1)))
+            assertTrue(client.sendBytesTo("B", byteArrayOf(2)))
+            assertTrue(client.sendBytesTo("B", byteArrayOf(3)))
+        }
+
+        assertEquals(1, writeCount(b))
+
+        clock.advanceBy(99L)
+
+        assertEquals(1, writeCount(b))
+
+        clock.advanceBy(1L)
+
+        // The first packet was retried.
+        assertEquals(2, writeCount(b))
+
+        completeWrite(b)
+
+        assertEquals(3, writeCount(b))
+
+        completeWrite(b)
+
+        assertEquals(4, writeCount(b))
+
+        completeWrite(b)
+
+        assertEquals(
+            listOf(1, 1, 2, 3),
+            attemptedPayloads(b)
+        )
+
+        assertEquals(0, clock.pendingTaskCount)
+
+        verify(b.gatt, never()).close()
+    }
+
+    @Test
+    fun repeatedBusyWrite_closesOnlyAffectedPeer() {
+
+        val b = peer("B")
+        val c = peer("C")
+
+        connect(b, c)
+        ready(b)
+        ready(c)
+
+        stubWriteResults(
+            b,
+            BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY
+        )
+
+        runOnNetwork {
+            assertTrue(client.sendBytesTo("B", byteArrayOf(1)))
+            assertTrue(client.sendBytesTo("B", byteArrayOf(2)))
+        }
+
+        clock.advanceBy(100L)
+
+        assertEquals(2, writeCount(b))
+
+        clock.advanceBy(200L)
+
+        assertEquals(3, writeCount(b))
+
+        clock.advanceBy(399L)
+
+        assertEquals(3, writeCount(b))
+
+        verify(b.gatt, never()).close()
+
+        clock.advanceBy(1L)
+
+        assertEquals(4, writeCount(b))
+
+        verify(b.gatt).close()
+
+        assertEquals(
+            BleConnectionState.DISCONNECTED,
+            lastState(b)
+        )
+
+        verify(c.gatt, never()).close()
+
+        assertEquals(
+            BleConnectionState.READY,
+            lastState(c)
+        )
+
+        runOnNetwork {
+            assertTrue(client.sendBytesTo("C", byteArrayOf(3)))
+        }
+
+        completeWrite(c)
+
+        assertEquals(0, clock.pendingTaskCount)
+    }
+
+    @Test
+    fun disconnectWhileWaitingForWriteRetry_cancelsRetry() {
+
+        val b = peer("B")
+
+        connect(b)
+        ready(b)
+
+        stubWriteResults(
+            b,
+            BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY
+        )
+
+        runOnNetwork {
+            assertTrue(client.sendBytesTo("B", byteArrayOf(1)))
+        }
+
+        assertEquals(1, clock.pendingTaskCount)
+        assertEquals(1, writeCount(b))
+
+        runOnNetwork {
+            client.disconnect("B")
+        }
+
+        assertEquals(0, clock.pendingTaskCount)
+
+        clock.advanceBy(10_000L)
+
+        // No retry should have occurred.
+        assertEquals(1, writeCount(b))
+
+        verify(b.gatt).close()
+
+        assertEquals(
+            BleConnectionState.DISCONNECTED,
+            lastState(b)
+        )
+    }
+
+    @Test
+    fun writeException_closesPeerAndClearsPendingTasks() {
+
+        val b = peer("B")
+
+        connect(b)
+        ready(b)
+
+        val characteristic = b.gatt
+            .getService(serviceUuid)!!
+            .getCharacteristic(characteristicUuid)!!
+
+        `when`(
+            b.gatt.writeCharacteristic(characteristic)
+        ).thenThrow(SecurityException("Permission revoked"))
+
+        `when`(
+            b.gatt.writeCharacteristic(
+                eq(characteristic),
+                any(ByteArray::class.java),
+                eq(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            )
+        ).thenThrow(SecurityException("Permission revoked"))
+
+        runOnNetwork {
+            client.sendBytesTo("B", byteArrayOf(1))
+        }
+
+        verify(b.gatt).close()
+
+        assertEquals(
+            BleConnectionState.DISCONNECTED,
+            lastState(b)
+        )
+
+        assertNull(client.getMaxWriteSize("B"))
+        assertEquals(0, clock.pendingTaskCount)
+    }
+
+    @Test
+    fun failedWriteCallback_doesNotRetryAcceptedPacket() {
+
+        val b = peer("B")
+
+        connect(b)
+        ready(b)
+
+        runOnNetwork {
+            assertTrue(client.sendBytesTo("B", byteArrayOf(1)))
+            assertTrue(client.sendBytesTo("B", byteArrayOf(2)))
+        }
+
+        assertEquals(1, writeCount(b))
+
+        completeWrite(b, BluetoothGatt.GATT_FAILURE)
+
+        assertEquals(2, writeCount(b))
+
+        completeWrite(b)
+
+        clock.advanceBy(10_000L)
+
+        assertEquals(
+            listOf(1, 2),
+            attemptedPayloads(b)
+        )
+
+        assertEquals(0, clock.pendingTaskCount)
+
+        verify(b.gatt, never()).close()
     }
 }
