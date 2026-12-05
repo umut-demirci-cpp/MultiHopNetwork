@@ -28,6 +28,12 @@ data class MeshUiState(
     val conversation: List<ChatMessage>,
     val totalUnread: Int,
 
+    // Bütün sohbetlerin mesajları, yeniden eskiye (Debug için).
+    val allMessages: List<ChatMessage>,
+
+    // Sohbet ekranında hop gibi teknik ayrıntılar da gösterilsin mi.
+    val showDebugDetails: Boolean,
+
     // Demo modu.
     val appliedFilter: Set<Int>,
     val pendingFilter: Set<Int>,
@@ -48,6 +54,17 @@ data class MeshUiState(
     val remoteCount: Int
         get() = devices.count { it.kind == DeviceKind.REMOTE }
 
+    /*
+     * Sohbetler listesinin sırası: son mesajı en yeni olan üstte,
+     * mesajı olmayanlarda önce ulaşılabilir olanlar, sonra isim sırası.
+     */
+    val chatList: List<DeviceUi>
+        get() = devices.sortedWith(
+            compareByDescending<DeviceUi> { it.lastMessageTime ?: Long.MIN_VALUE }
+                .thenByDescending { it.reachable }
+                .thenBy { it.name.lowercase() }
+        )
+
     fun device(id: Int): DeviceUi? = devices.firstOrNull { it.id == id }
 
     companion object {
@@ -63,6 +80,8 @@ data class MeshUiState(
             selectedId = null,
             conversation = emptyList(),
             totalUnread = 0,
+            allMessages = emptyList(),
+            showDebugDetails = false,
             appliedFilter = emptySet(),
             pendingFilter = emptySet(),
             rawNeighbors = emptyList(),
@@ -101,7 +120,15 @@ data class DeviceUi(
     val ignored: Boolean,
     val ignoredPending: Boolean,
 
-    val unread: Int
+    val unread: Int,
+
+    // Kullanıcı bu cihaza isim verdi mi (rehberde kayıtlı mı).
+    val saved: Boolean = alias != null,
+
+    // Sohbetler listesindeki önizleme için son mesaj.
+    val lastMessage: String? = null,
+    val lastMessageOutgoing: Boolean = false,
+    val lastMessageTime: Long? = null
 ) {
     // İsim verilmişse isim, yoksa ID.
     val name: String get() = alias ?: hex
@@ -117,6 +144,10 @@ data class DeviceUi(
  */
 data class ChatMessage(
     val key: String,
+
+    // Sohbetin karşı tarafı: giden mesajda hedef, gelende kaynak.
+    val peerId: Int,
+
     val outgoing: Boolean,
     val text: String,
     val status: DeliveryStatus?,

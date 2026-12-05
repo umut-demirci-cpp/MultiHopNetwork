@@ -239,6 +239,82 @@ class MeshScreenModelTest {
         assertEquals(listOf(b to "Merhaba"), network.sent)
     }
 
+    @Test
+    fun sendTo_worksWithoutOpenConversation() {
+        model.onSnapshot(snapshot())
+        assertTrue(model.sendTo(c, "test"))
+        assertEquals(listOf(c to "test"), network.sent)
+        assertNull(model.state.selectedId)
+    }
+
+    @Test
+    fun chatList_showsLastMessageAndNewestFirst() {
+        aliases.set(b, "Bilge")
+        aliases.set(c, "Oğuz")
+
+        wall = 1_000L
+        model.onSnapshot(snapshot(received = listOf(ReceivedMessage(b, "eski", 0, 1L))))
+        wall = 2_000L
+        model.onSnapshot(snapshot(
+            received = listOf(ReceivedMessage(b, "eski", 0, 1L)),
+            outgoing = listOf(OutgoingMessage(1, c, "yeni", DeliveryStatus.SENDING, 0L))
+        ))
+
+        val list = model.state.chatList
+        assertEquals(listOf(c, b), list.map { it.id })
+        assertEquals("yeni", list[0].lastMessage)
+        assertTrue(list[0].lastMessageOutgoing)
+        assertEquals(2_000L, list[0].lastMessageTime)
+        assertEquals("eski", list[1].lastMessage)
+        assertFalse(list[1].lastMessageOutgoing)
+
+        // Debug için bütün mesajlar, yeniden eskiye ve karşı tarafla.
+        assertEquals(listOf("yeni" to c, "eski" to b), model.state.allMessages.map { it.text to it.peerId })
+    }
+
+    // --- Rehber ---
+
+    @Test
+    fun addContact_validatesAndAddsUnseenDevice() {
+        assertEquals("ID 8 haneli olmalı ve yalnız 0-9, A-F içermeli (ör. 0B0B0B0B)",
+            model.addContact("XYZ", "Dicle"))
+        assertEquals("Bu, bu telefonun kendi ID'si", model.addContact("0a0a0a0a", "Ben"))
+        assertEquals("İsim boş olamaz", model.addContact("0E0E0E0E", "   "))
+        assertTrue(model.state.devices.isEmpty())
+
+        assertNull(model.addContact("0e0e0e0e", " Dicle "))
+        val device = model.state.device(0x0E0E0E0E)!!
+        assertEquals("Dicle", device.name)
+        assertTrue(device.saved)
+        assertEquals(DeviceKind.OFFLINE, device.kind)
+    }
+
+    @Test
+    fun removeContact_keepsDeviceOnlyIfStillRelevant() {
+        model.addContact("0C0C0C0C", "Oğuz")
+        model.addContact("0B0B0B0B", "Bilge")
+        model.onSnapshot(snapshot(neighbors = listOf(neighbor(b))))
+
+        // Hiç görülmemiş ve mesajı olmayan kişi tamamen kalkar.
+        model.selectConversation(c)
+        model.removeContact(c)
+        assertNull(model.state.device(c))
+        assertNull(model.state.selectedId)
+
+        // Ağdaki kişi ID'siyle kalır.
+        model.removeContact(b)
+        val bilge = model.state.device(b)!!
+        assertFalse(bilge.saved)
+        assertEquals(bilge.hex, bilge.name)
+    }
+
+    @Test
+    fun debugDetails_flagIsPublished() {
+        assertFalse(model.state.showDebugDetails)
+        model.setDebugDetails(true)
+        assertTrue(model.state.showDebugDetails)
+    }
+
     // --- İzinler ve demo filtresi ---
 
     @Test

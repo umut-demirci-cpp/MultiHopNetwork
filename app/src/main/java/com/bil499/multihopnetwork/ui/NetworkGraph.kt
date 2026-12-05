@@ -51,13 +51,13 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 /*
- * Ağ haritası: bu telefon ortada, komşular iç halkada, uzaktaki
- * cihazlar ulaşıldıkları komşunun arkasında. Bir cihaza dokununca
- * onunla sohbet açılır.
+ * Debug penceresinin Harita sekmesi: bu telefon ortada, komşular iç
+ * halkada, uzaktaki cihazlar ulaşıldıkları komşunun arkasında.
+ * Bir cihaza dokununca onunla sohbet açılır.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun NetworkScreen(state: MeshUiState, onOpenChat: (Int) -> Unit) {
+fun MapTab(state: MeshUiState, onOpenChat: (Int) -> Unit) {
 
     Column(
         modifier = Modifier
@@ -144,7 +144,16 @@ private fun DeviceRow(device: DeviceUi, onClick: () -> Unit) {
         }
         UnreadBadge(device.unread)
         Spacer(Modifier.width(8.dp))
-        SignalBars(device.rssi)
+        Column(horizontalAlignment = Alignment.End) {
+            SignalBars(device.rssi)
+            device.rssi?.let {
+                Text(
+                    "$it dBm",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 

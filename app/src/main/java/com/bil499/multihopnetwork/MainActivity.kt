@@ -41,10 +41,14 @@ class MainActivity : ComponentActivity() {
             onSelectConversation = model::selectConversation,
             onConversationVisible = model::setConversationVisible,
             onSend = model::send,
+            onSendTo = model::sendTo,
             onSetAlias = model::setAlias,
+            onAddContact = model::addContact,
+            onRemoveContact = model::removeContact,
             onSetIgnored = model::setIgnored,
             onApplyFilter = model::applyFilter,
             onClearFilter = model::clearFilter,
+            onSetDebugDetails = model::setDebugDetails,
             onRequestPermissions = ::requestBluetoothPermissions
         )
 

@@ -65,6 +65,7 @@ class MeshScreenModel(
 
     private var selectedId: Int? = null
     private var conversationVisible = false
+    private var showDebugDetails = false
 
     private var appliedFilter = emptySet<Int>()
     private val pendingFilter = mutableSetOf<Int>()
@@ -188,6 +189,15 @@ class MeshScreenModel(
             return false
         }
 
+        return sendTo(destination, text)
+    }
+
+    /*
+     * Belirli bir cihaza mesaj gönderir (Debug'daki test gönderimi de
+     * bunu kullanır). Başarılıysa true döner.
+     */
+    fun sendTo(destination: Int, text: String): Boolean {
+
         if (!InputRules.isMessageValid(text)) {
             notify("Mesaj boş olamaz ve en fazla ${Packet.MAX_TEXT_SIZE} byte olabilir")
             return false
@@ -204,6 +214,58 @@ class MeshScreenModel(
 
     fun setAlias(id: Int, text: String) {
         aliasBook.set(id, text)
+        publish()
+    }
+
+    /*
+     * Rehbere elle kişi ekler: telefon numarasını kaydetmek gibi.
+     * Cihaz hiç görülmemiş olsa da listeye girer; mesaj gönderilirse
+     * ağa taşırılarak ulaştırılmaya çalışılır.
+     *
+     * Başarılıysa null, değilse kullanıcıya gösterilecek hata döner.
+     */
+    fun addContact(idText: String, name: String): String? {
+
+        val id = InputRules.parseNodeId(idText, myId)
+            ?: return if (idText.trim().equals(Packet.idToHex(myId), ignoreCase = true)) {
+                "Bu, bu telefonun kendi ID'si"
+            } else {
+                "ID 8 haneli olmalı ve yalnız 0-9, A-F içermeli (ör. 0B0B0B0B)"
+            }
+
+        val alias = AliasBook.normalize(name) ?: return "İsim boş olamaz"
+
+        aliasBook.set(id, alias)
+        knownDevices.add(id)
+        publish()
+        return null
+    }
+
+    /*
+     * Kişiyi rehberden siler. Cihaz o an ağda görünüyorsa
+     * ID'siyle listede kalmaya devam eder.
+     */
+    fun removeContact(id: Int) {
+
+        aliasBook.set(id, "")
+
+        val inNetwork = latestSnapshot?.let { snapshot ->
+            snapshot.neighbors.any { it.nodeId == id } || snapshot.routes.any { it.destination == id }
+        } ?: false
+
+        val hasMessages = outgoing.values.any { it.destination == id } ||
+                received.values.any { it.source == id }
+
+        if (!inNetwork && !hasMessages) {
+            knownDevices.remove(id)
+            if (selectedId == id) selectedId = null
+        }
+
+        publish()
+    }
+
+    fun setDebugDetails(enabled: Boolean) {
+        showDebugDetails = enabled
         publish()
     }
 
@@ -278,7 +340,15 @@ class MeshScreenModel(
         knownDevices.addAll(aliasBook.namedIds())
         knownDevices.remove(myId)
 
+        // Her cihazın son mesajı (sohbet listesindeki önizleme için).
+        val lastSent = outgoing.values.groupBy { it.destination }.mapValues { it.value.last() }
+        val lastGot = received.values.groupBy { it.source }.mapValues { it.value.last() }
+
         val devices = knownDevices.map { id ->
+
+            val sent = lastSent[id]
+            val got = lastGot[id]
+            val lastIsOutgoing = sent != null && (got == null || sent.wallTime >= got.wallTime)
 
             val neighbor = neighbors.firstOrNull { it.nodeId == id }
             val route = routes.firstOrNull { it.destination == id && it.nextHop != id }
@@ -302,7 +372,10 @@ class MeshScreenModel(
                 viaName = if (kind == DeviceKind.REMOTE) route?.nextHop?.let { nameOf(it) } else null,
                 ignored = id in appliedFilter,
                 ignoredPending = id in pendingFilter,
-                unread = unread[id] ?: 0
+                unread = unread[id] ?: 0,
+                lastMessage = if (lastIsOutgoing) sent?.text else got?.text,
+                lastMessageOutgoing = lastIsOutgoing,
+                lastMessageTime = if (lastIsOutgoing) sent?.wallTime else got?.wallTime
             )
         }.sortedWith(
             compareBy<DeviceUi>(
@@ -313,14 +386,16 @@ class MeshScreenModel(
 
         val selected = selectedId
 
+        val allMessages = (
+                outgoing.values.map {
+                    ChatMessage("o${it.packetId}", it.destination, true, it.text, it.status, null, it.wallTime)
+                } + received.values.map {
+                    ChatMessage("i${it.key}", it.source, false, it.text, null, it.hops, it.wallTime)
+                }
+                ).sortedBy { it.wallTime }
+
         val conversation = if (selected == null) emptyList() else {
-            val sent = outgoing.values
-                .filter { it.destination == selected }
-                .map { ChatMessage("o${it.packetId}", true, it.text, it.status, null, it.wallTime) }
-            val got = received.values
-                .filter { it.source == selected }
-                .map { ChatMessage("i${it.key}", false, it.text, null, it.hops, it.wallTime) }
-            (sent + got).sortedBy { it.wallTime }
+            allMessages.filter { it.peerId == selected }
         }
 
         val alias = aliasBook.aliasOf(myId)
@@ -336,6 +411,8 @@ class MeshScreenModel(
             selectedId = selected,
             conversation = conversation,
             totalUnread = unread.values.sum(),
+            allMessages = allMessages.reversed(),
+            showDebugDetails = showDebugDetails,
             appliedFilter = appliedFilter,
             pendingFilter = pendingFilter.toSet(),
             rawNeighbors = neighbors,
