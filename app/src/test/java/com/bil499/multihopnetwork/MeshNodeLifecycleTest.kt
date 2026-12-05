@@ -68,9 +68,13 @@ class MeshNodeLifecycleTest {
                     events.add(call.method.name); null
                 }
                 "connect" -> { events.add("connect:${call.arguments[0]}"); null }
+                "disconnectAll" -> {
+                    events.add("disconnectAll")
+                    null
+                }
+
                 "disconnect" -> {
-                    events.add(if (call.arguments.isEmpty()) "disconnectAll"
-                    else "disconnect:${call.arguments[0]}")
+                    events.add("disconnect:${call.arguments[0]}")
                     null
                 }
                 else -> Answers.RETURNS_DEFAULTS.answer(call)

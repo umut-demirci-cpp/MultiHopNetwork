@@ -70,7 +70,7 @@ class BleGattClientIntegrationTest {
     @After
     fun tearDown() {
         try {
-            if (::client.isInitialized) runOnNetwork { client.disconnect() }
+            if (::client.isInitialized) runOnNetwork { client.disconnectAll() }
         } finally {
             clock.shutdownNow()
             permissionMock?.close()
@@ -338,7 +338,7 @@ class BleGattClientIntegrationTest {
         val d = peer("D")
         connect(b, c, d)
         ready(b)
-        runOnNetwork { client.disconnect() }
+        runOnNetwork { client.disconnectAll() }
         assertEquals(listOf("B", "C"), starts)
         for (p in listOf(b, c, d)) {
             assertEquals(BleConnectionState.DISCONNECTED, lastState(p))
@@ -840,7 +840,7 @@ class BleGattClientIntegrationTest {
                 { client.sendBytesTo("B", byteArrayOf(1)) },
                 { client.sendBytes(byteArrayOf(1)) },
                 { client.disconnect("B") },
-                { client.disconnect() }
+                { client.disconnectAll() }
             )
 
             operations.map { operation ->

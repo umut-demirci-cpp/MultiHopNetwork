@@ -669,19 +669,17 @@ class AndroidBleTransport(
         connect(device)
     }
 
-    /*
-     * BLE Transport üzerinden mevcut
-     * GATT Client bağlantısını kapatır.
+    /**
+     * Closes all outgoing BLE connections and cancels
+     * pending connection attempts.
      */
-    @Deprecated("Use disconnect(address)")
-    override fun disconnect() {
-
+    override fun disconnectAll() {
         Log.d(
             "MultiHopBLE",
-            "Transport disconnect requested"
+            "Transport disconnect all requested"
         )
 
-        gattClient?.disconnect()
+        gattClient?.disconnectAll()
     }
 
     /*

@@ -1062,7 +1062,7 @@ class BleGattClient(
     }
 
     /** Cancel all queued attempts before closing connections. */
-    fun disconnect() {
+    fun disconnectAll() {
         checkNetworkThread()
 
         val queuedAddresses = queuedDevices.keys.toList()

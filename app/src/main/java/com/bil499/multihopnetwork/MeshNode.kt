@@ -774,7 +774,7 @@ class MeshNode internal constructor(
             }
 
             safeCleanup("GATT Client") {
-                transport?.disconnect()
+                transport?.disconnectAll()
             }
 
             safeCleanup("Neighbor Discovery") {

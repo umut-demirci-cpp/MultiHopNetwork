@@ -95,11 +95,11 @@ interface BleTransport {
      */
     fun connect(address: String)
 
-    /*
-     * Mevcut GATT Client bağlantısını kapatır.
+    /**
+     * Cancels pending connection attempts and closes
+     * all active GATT client connections.
      */
-    @Deprecated("Use disconnect(address)")
-    fun disconnect()
+    fun disconnectAll()
 
     /*
      * Yalnızca belirtilen BLE cihazının

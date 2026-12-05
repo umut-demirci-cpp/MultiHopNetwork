@@ -67,7 +67,7 @@ class FakeBleTransport : BleTransport {
     override fun startAdvertising(nodeId: Int) {}
     override var onDeviceFoundWithRssi: ((BluetoothDevice, Int) -> Unit)? = null
     override fun connect(device: BluetoothDevice) {}
-    override fun disconnect() {}
+    override fun disconnectAll() {}
     override fun sendBytes(data: ByteArray) {}
     override var onBytesReceived: ((ByteArray) -> Unit)? = null
     override var onConnectionChanged: ((Boolean) -> Unit)? = null
