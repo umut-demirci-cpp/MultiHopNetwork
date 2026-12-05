@@ -57,6 +57,9 @@ class BleGattClient(
         // Bu cihazda yazma işlemi devam ediyor mu?
         var writeInProgress = false
 
+        // Timeout of the currently active GATT write operation.
+        var writeTimeout: ScheduledFuture<*>? = null
+
         // Bu cihazın kuyruğunu koruyan kilit.
         val writeLock = Any()
     }
@@ -94,6 +97,7 @@ class BleGattClient(
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 15_000L
+        const val WRITE_TIMEOUT_MS = 5_000L
     }
 
     private fun findPeerConnection(gatt: BluetoothGatt): PeerConnection? =
@@ -287,21 +291,46 @@ class BleGattClient(
             postGattEvent { handleMtuChanged(gatt, mtu, status) }
         }
 
+
         override fun onCharacteristicWrite(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
             postGattEvent {
-                val peer = findPeerConnection(gatt) ?: return@postGattEvent
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    Log.d("MultiHopBLE", "GATT message written successfully")
-                } else {
-                    Log.e("MultiHopBLE", "GATT message write failed: $status")
+
+                val peer = findPeerConnection(gatt)
+                    ?: return@postGattEvent
+
+                if (characteristic.uuid != CHARACTERISTIC_UUID) {
+                    return@postGattEvent
                 }
+
                 synchronized(peer.writeLock) {
+
+                    // Ignore callbacks without an active write.
+                    if (!peer.writeInProgress) {
+                        return@postGattEvent
+                    }
+
+                    peer.writeTimeout?.cancel(false)
+                    peer.writeTimeout = null
+
                     peer.writeInProgress = false
                 }
+
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    Log.d(
+                        "MultiHopBLE",
+                        "GATT message written successfully"
+                    )
+                } else {
+                    Log.e(
+                        "MultiHopBLE",
+                        "GATT message write failed: $status"
+                    )
+                }
+
                 startNextWrite(peer)
             }
         }
@@ -645,12 +674,45 @@ class BleGattClient(
     }
 
 
-    /*
-     * Kuyruktan sıradaki mesajı alıp GATT'a gönderir.
+    /**
+     * Starts a watchdog for an accepted GATT write operation.
      *
-     * Önceki yazma tamamlanmadıysa yeni yazma başlatmaz.
+     * A timed-out GATT connection is closed because a late
+     * callback cannot be safely matched to a subsequent write.
      */
+    private fun startWriteTimeout(
+        peer: PeerConnection,
+        gatt: BluetoothGatt
+    ) {
+        peer.writeTimeout?.cancel(false)
 
+        peer.writeTimeout = executor.schedule(
+            Runnable {
+
+                // Ignore operations belonging to removed connections.
+                if (findPeerConnection(gatt) !== peer) {
+                    return@Runnable
+                }
+
+                val stillWriting = synchronized(peer.writeLock) {
+                    peer.writeInProgress
+                }
+
+                if (!stillWriting) {
+                    return@Runnable
+                }
+
+                Log.w(
+                    "MultiHopBLE",
+                    "GATT write timed out: ${peer.device.address}"
+                )
+
+                closePeer(peer)
+            },
+            WRITE_TIMEOUT_MS,
+            TimeUnit.MILLISECONDS
+        )
+    }
 
     /*
      * Belirtilen BLE cihazının kuyruğundan
@@ -763,6 +825,8 @@ class BleGattClient(
 
         if (result == 0) {
 
+            startWriteTimeout(peer, gatt)
+
             Log.d(
                 "MultiHopBLE",
                 "GATT peer write requested: ${peer.device.address}, ${data.size} bytes"
@@ -796,13 +860,19 @@ class BleGattClient(
      * Bir cihazın bağlantısı kesildiğinde diğer
      * cihazların kuyrukları etkilenmemelidir.
      */
+
     private fun clearWriteQueue(peer: PeerConnection) {
 
         synchronized(peer.writeLock) {
 
+            peer.writeTimeout?.cancel(false)
+            peer.writeTimeout = null
+
             Log.d(
                 "MultiHopBLE",
-                "Clearing peer write queue: ${peer.device.address}, ${peer.writeQueue.size} pending messages"
+                "Clearing peer write queue: " +
+                        "${peer.device.address}, " +
+                        "${peer.writeQueue.size} pending messages"
             )
 
             peer.writeQueue.clear()

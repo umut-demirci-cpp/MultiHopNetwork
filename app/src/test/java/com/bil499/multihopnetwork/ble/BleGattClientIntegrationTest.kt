@@ -89,6 +89,19 @@ class BleGattClientIntegrationTest {
         `when`(service.getCharacteristic(characteristicUuid)).thenReturn(characteristic)
         `when`(gatt.discoverServices()).thenReturn(true)
         `when`(gatt.requestMtu(247)).thenReturn(true)
+        `when`(characteristic.uuid)
+            .thenReturn(characteristicUuid)
+
+        `when`(gatt.writeCharacteristic(characteristic))
+            .thenReturn(true)
+
+        `when`(
+            gatt.writeCharacteristic(
+                eq(characteristic),
+                any(ByteArray::class.java),
+                eq(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            )
+        ).thenReturn(0)
 
         val peer = Peer(address, gatt)
         peer.device = mock(BluetoothDevice::class.java) { invocation ->
@@ -135,6 +148,31 @@ class BleGattClientIntegrationTest {
 
     private fun lastState(peer: Peer): BleConnectionState? =
         states.lastOrNull { it.first == peer.address }?.second
+
+    private fun writeCount(peer: Peer): Int {
+        return mockingDetails(peer.gatt)
+            .invocations
+            .count {
+                it.method.name == "writeCharacteristic"
+            }
+    }
+
+    private fun completeWrite(
+        peer: Peer,
+        status: Int = BluetoothGatt.GATT_SUCCESS
+    ) {
+        val characteristic = peer.gatt
+            .getService(serviceUuid)!!
+            .getCharacteristic(characteristicUuid)!!
+
+        peer.callback.onCharacteristicWrite(
+            peer.gatt,
+            characteristic,
+            status
+        )
+
+        clock.advanceBy(0L)
+    }
 
     @Test
     fun fifo_preservesEstablishedConnections() {
@@ -300,5 +338,206 @@ class BleGattClientIntegrationTest {
         verify(b.gatt).close()
         assertEquals(BleConnectionState.DISCONNECTED, lastState(b))
         assertEquals(listOf("B", "C"), starts)
+    }
+
+    @Test
+    fun writeTimeout_closesOnlyAffectedPeer() {
+
+        val b = peer("B")
+        val c = peer("C")
+
+        connect(b, c)
+
+        ready(b)
+        ready(c)
+
+        runOnNetwork {
+            assertTrue(
+                client.sendBytesTo("B", byteArrayOf(1))
+            )
+        }
+
+        assertEquals(1, writeCount(b))
+
+        clock.advanceBy(4_999L)
+
+        verify(b.gatt, never()).close()
+
+        assertEquals(
+            BleConnectionState.READY,
+            lastState(b)
+        )
+
+        clock.advanceBy(1L)
+
+        verify(b.gatt).disconnect()
+        verify(b.gatt).close()
+
+        assertEquals(
+            BleConnectionState.DISCONNECTED,
+            lastState(b)
+        )
+
+        assertNull(client.getMaxWriteSize("B"))
+
+        // C must remain available.
+        verify(c.gatt, never()).close()
+
+        assertEquals(
+            BleConnectionState.READY,
+            lastState(c)
+        )
+
+        assertEquals(244, client.getMaxWriteSize("C"))
+
+        runOnNetwork {
+            assertTrue(
+                client.sendBytesTo("C", byteArrayOf(2))
+            )
+        }
+
+        assertEquals(1, writeCount(c))
+
+        completeWrite(c)
+    }
+
+
+    @Test
+    fun writeCallback_startsNextWriteWithFreshTimeout() {
+
+        val b = peer("B")
+
+        connect(b)
+        ready(b)
+
+        runOnNetwork {
+            assertTrue(
+                client.sendBytesTo("B", byteArrayOf(1))
+            )
+
+            assertTrue(
+                client.sendBytesTo("B", byteArrayOf(2))
+            )
+        }
+
+        // Only the first write should start.
+        assertEquals(1, writeCount(b))
+
+        clock.advanceBy(4_000L)
+
+        completeWrite(b)
+
+        // The second write now starts.
+        assertEquals(2, writeCount(b))
+
+        clock.advanceBy(4_999L)
+
+        verify(b.gatt, never()).close()
+
+        assertEquals(
+            BleConnectionState.READY,
+            lastState(b)
+        )
+
+        clock.advanceBy(1L)
+
+        verify(b.gatt).close()
+
+        assertEquals(
+            BleConnectionState.DISCONNECTED,
+            lastState(b)
+        )
+    }
+
+
+    @Test
+    fun successfulWrite_cancelsTimeout() {
+
+        val b = peer("B")
+
+        connect(b)
+        ready(b)
+
+        runOnNetwork {
+            assertTrue(
+                client.sendBytesTo("B", byteArrayOf(1))
+            )
+        }
+
+        assertEquals(1, clock.pendingTaskCount)
+
+        clock.advanceBy(2_000L)
+
+        completeWrite(b)
+
+        assertEquals(0, clock.pendingTaskCount)
+
+        clock.advanceBy(10_000L)
+
+        verify(b.gatt, never()).close()
+
+        assertEquals(
+            BleConnectionState.READY,
+            lastState(b)
+        )
+    }
+
+
+    @Test
+    fun staleWriteCallback_cannotCompleteNewConnectionWrite() {
+
+        val old = peer("B")
+
+        connect(old)
+        ready(old)
+
+        runOnNetwork {
+            assertTrue(
+                client.sendBytesTo("B", byteArrayOf(1))
+            )
+        }
+
+        // Old connection times out.
+        clock.advanceBy(5_000L)
+
+        verify(old.gatt).close()
+
+        val retry = peer("B")
+
+        connect(retry)
+        ready(retry)
+
+        runOnNetwork {
+            assertTrue(
+                client.sendBytesTo("B", byteArrayOf(2))
+            )
+
+            assertTrue(
+                client.sendBytesTo("B", byteArrayOf(3))
+            )
+        }
+
+        assertEquals(1, writeCount(retry))
+
+        // A late callback arrives from the old connection.
+        completeWrite(old)
+
+        // It must not release the new connection's write queue.
+        assertEquals(1, writeCount(retry))
+
+        completeWrite(retry)
+
+        assertEquals(2, writeCount(retry))
+
+        completeWrite(retry)
+
+        clock.advanceBy(10_000L)
+
+        verify(retry.gatt, never()).close()
+
+        assertEquals(
+            BleConnectionState.READY,
+            lastState(retry)
+        )
     }
 }
