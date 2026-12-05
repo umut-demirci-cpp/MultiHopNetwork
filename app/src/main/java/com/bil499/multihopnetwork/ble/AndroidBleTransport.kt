@@ -14,148 +14,32 @@ import android.content.pm.PackageManager
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.app.ActivityCompat
-import java.util.UUID
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothAdapter
+import com.bil499.multihopnetwork.ble.BleProtocolIds.SERVICE_UUID
 
 class AndroidBleTransport(
     private val context: Context
 ) : BleTransport {
 
-    /*
-    * GATT Client nesnesi dışarıdan bağlanacak.
-    *
-    * MainActivity'de zaten oluşturduğumuz
-    * BleGattClient nesnesini tekrar oluşturmayacağız.
-    */
-    var gattClient: BleGattClient? = null
+    private var gattClient: BleGattClient? = null
+    private var gattServer: BleGattServer? = null
 
-    /*
-    * GATT Server nesnesi dışarıdan bağlanır.
-    *
-    * MainActivity'de oluşturulan mevcut nesneyi
-    * kullanacağız. İkinci bir server oluşturmayacağız.
-    */
-    var gattServer: BleGattServer? = null
-
-    /*
-     * Android'in Bluetooth servisine erişmek için BluetoothManager kullanılır.
-     * BluetoothAdapter ise cihazın Bluetooth donanımı üzerinden
-     * BLE advertising ve scanning işlemlerini yapmamızı sağlar.
-     */
     private val bluetoothManager =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
 
-    private val bluetoothAdapter =
-        bluetoothManager.adapter
+    private val bluetoothAdapter = bluetoothManager.adapter
 
-    /*
-     * Projemize ait sabit BLE Service UUID.
-     *
-     * Advertising yapan cihaz bu UUID'yi yayınlar.
-     * Scanning yapan cihaz da sadece bu UUID'yi arar.
-     *
-     * Böylece çevredeki bütün Bluetooth cihazları yerine
-     * bizim uygulamamızı çalıştıran cihazları bulabiliriz.
-     */
-    private val SERVICE_UUID =
-        UUID.fromString("12345678-1234-1234-1234-123456789abc")
+    @Volatile
+    override var onPeerDiscovered: ((String, Int, Int) -> Unit)? = null
 
-    /*
-     * Advertising sırasında yayınlanacak Node ID bilgisini
-     * taşıyan Scan Response verisi.
-     *
-     * Eski startAdvertising() çağrısı yapılırsa null kalır.
-     */
-        private var pendingScanResponse: AdvertiseData? = null
+    @Volatile
+    override var onBytesReceivedFromPeer: ((String, ByteArray) -> Unit)? = null
 
-    /*
-    * Scanning sırasında bir BLE cihazı bulunduğunda
-    * bu callback aracılığıyla diğer sınıflara haber vereceğiz.
-    *
-    * Şimdilik null çünkü henüz callback'i kullanan
-    * bir sınıf tanımlanmadı.
-    */
-    @Deprecated("Use onPeerDiscovered")
-    var onDeviceFound: ((BluetoothDevice) -> Unit)? = null
+    // The client dispatches peer state events on the network executor.
+    override var onPeerStateChanged: ((String, BleConnectionState) -> Unit)? = null
 
-    /*
-     * BLE taramasında bulunan cihazın hem kendisini
-     * hem de RSSI (sinyal gücü) değerini bildirir.
-     *
-     * BluetoothDevice:
-     * Bulunan BLE cihazı.
-     *
-     * Int:
-     * RSSI değeri (dBm).
-     *
-     * Eski onDeviceFound callback'ini koruyoruz.
-     * Böylece mevcut bağlantı kodumuz bozulmaz.
-     */
-    @Deprecated("Use onPeerDiscovered")
-    override var onDeviceFoundWithRssi:
-            ((BluetoothDevice, Int) -> Unit)? = null
-
-    /*
-     * Komşu keşfi için üç temel bilgiyi bildirir:
-     *
-     * address -> Cihazın BLE adresi
-     * rssi    -> Sinyal gücü (dBm)
-     * nodeId  -> Cihazın 4 byte'lık ağ kimliği
-     *
-     * Bu callback ileride Neighbor Discovery
-     * modülünün kullanacağı giriş noktasıdır.
-     */
-        override var onPeerDiscovered:
-                ((String, Int, Int) -> Unit)? = null
-
-    /*
-     * BLE advertising işleminin sonucunu takip eden callback.
-     *
-     * Advertising başarılı başlarsa onStartSuccess,
-     * hata oluşursa onStartFailure çağrılır.
-     */
-
-    /*
-    * BLE üzerinden gelen ham veriyi diğer modüllere
-    * iletmek için kullanılacak callback.
-    */
-    @Deprecated("Use onBytesReceivedFromPeer")
-    override var onBytesReceived: ((ByteArray) -> Unit)? = null
-
-    /*
-     * Gönderen cihazın adresini ve gelen ham
-     * ByteArray verisini üst katmana aktarır.
-     *
-     * Eski onBytesReceived callback'i korunur.
-     */
-    override var onBytesReceivedFromPeer:
-            ((String, ByteArray) -> Unit)? = null
-
-    /*
-    * GATT bağlantı durumunu dışarı bildiren callback.
-    */
-    @Deprecated("Use onPeerStateChanged")
-    override var onConnectionChanged: ((Boolean) -> Unit)? = null
-
-    /*
-     * Her BLE cihazının bağlantı durumu değiştiğinde
-     * adresiyle birlikte üst katmana haber verir.
-     *
-     * Eski onConnectionChanged callback'i korunur.
-     */
-    override var onPeerStateChanged:
-            ((String, BleConnectionState) -> Unit)? = null
-
-
-    /*
-    * Ayrıntılı BLE bağlantı durumunu
-    * diğer modüllere aktaracak callback.
-    */
-    @Deprecated("Use onPeerStateChanged")
-    override var onStateChanged: ((BleConnectionState) -> Unit)? = null
     private val advertiseCallback = object : AdvertiseCallback() {
 
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -204,20 +88,6 @@ class AndroidBleTransport(
             )
 
             /*
-            * Bulduğumuz BluetoothDevice nesnesini
-            * callback üzerinden diğer sınıflara iletiyoruz.
-            *
-            * Böylece GATT Client bu cihaza bağlanabilecek.
-            */
-            onDeviceFound?.invoke(result.device)
-
-            // Komşu keşfi için cihazı RSSI değeriyle birlikte bildir.
-            onDeviceFoundWithRssi?.invoke(
-                result.device,
-                result.rssi
-            )
-
-            /*
              * Scan Response içerisinde yayınlanan
              * Service Data alanından Node ID'yi oku.
              */
@@ -225,7 +95,7 @@ class AndroidBleTransport(
                 ?.getServiceData(ParcelUuid(SERVICE_UUID))
 
             // Node ID tam olarak 4 byte olmalıdır.
-            // Veri eksikse veya hatalıysa yeni callback'i çağırma.
+            // Veri eksikse veya hatalıysa callback'i çağırma.
             if (nodeIdBytes != null && nodeIdBytes.size == 4) {
 
                 // Big Endian byte dizisini Int değerine dönüştür.
@@ -252,7 +122,7 @@ class AndroidBleTransport(
             } else {
 
                 // Node ID yoksa veya 4 byte değilse
-                // yeni komşu keşfi callback'ini çalıştırma.
+                // komşu keşfi callback'ini çalıştırma.
                 Log.d(
                     "MultiHopBLE",
                     "Scan result ignored for peer discovery: " +
@@ -305,22 +175,6 @@ class AndroidBleTransport(
                         "%02X".format(it.toInt() and 0xFF)
                     }
         )
-
-        // Hazırladığımız Node ID bilgisini sakla.
-        pendingScanResponse = scanResponse
-
-        // Mevcut Advertising mekanizmasını kullan.
-        startAdvertising()
-    }
-
-    /*
-     * Bu cihazın BLE advertisement yayınlamasını başlatır.
-     *
-     * Diğer cihazlar scanning yaptığında bu yayındaki
-     * SERVICE_UUID üzerinden cihazımızı keşfedebilir.
-     */
-    @Deprecated("Use startAdvertising(nodeId)")
-    override fun startAdvertising() {
 
         /*
          * Android 12 ve üzerindeki cihazlarda BLE advertising için
@@ -418,34 +272,9 @@ class AndroidBleTransport(
             return
         }
 
-        /*
-         * Node ID varsa dört parametreli Advertising kullan.
-         * Node ID yoksa eski Advertising davranışını koru.
-         */
-        val scanResponse = pendingScanResponse
-
-        if (scanResponse != null) {
-
-            // Service UUID normal Advertising paketinde kalır.
-            // Node ID ise Scan Response üzerinden yayınlanır.
-            advertiser.startAdvertising(
-                settings,
-                data,
-                scanResponse,
-                advertiseCallback
-            )
-
-        } else {
-
-            // Eski startAdvertising() çağrıları bozulmaz.
-            advertiser.startAdvertising(
-                settings,
-                data,
-                advertiseCallback
-            )
-        }
+        // Service UUID is advertised; the Node ID is in the scan response.
+        advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback)
     }
-
 
     /*
      * Daha önce başlatılmış olan BLE advertising işlemini durdurur.
@@ -462,9 +291,6 @@ class AndroidBleTransport(
 
         bluetoothAdapter.bluetoothLeAdvertiser
             ?.stopAdvertising(advertiseCallback)
-
-        // Eski Node ID verisinin sonraki yayında kalmasını önle.
-        pendingScanResponse = null
 
         Log.d(
             "MultiHopBLE",
@@ -570,7 +396,8 @@ class AndroidBleTransport(
     /*
     * Transport üzerinden GATT Server'ı başlatır.
     */
-    override fun startGattServer() {
+
+    override fun startGattServer(onResult: (Boolean) -> Unit) {
 
         val server = gattServer
 
@@ -579,6 +406,8 @@ class AndroidBleTransport(
                 "MultiHopBLE",
                 "Cannot start GATT Server: Server not attached"
             )
+
+            onResult(false)
             return
         }
 
@@ -587,7 +416,7 @@ class AndroidBleTransport(
             "Transport starting GATT Server"
         )
 
-        server.startServer()
+        server.startServer(onResult)
     }
 
     /*
@@ -603,42 +432,7 @@ class AndroidBleTransport(
         gattServer?.stopServer()
     }
 
-    /*
-    * BLE Transport üzerinden GATT bağlantısı başlatır.
-    *
-    * Gerçek bağlantı işlemini mevcut
-    * BleGattClient nesnesine devreder.
-    */
-    @Deprecated("Use connect(address)")
-    override fun connect(device: BluetoothDevice) {
-
-        val client = gattClient
-
-        if (client == null) {
-            Log.e(
-                "MultiHopBLE",
-                "Cannot connect: GATT Client not attached"
-            )
-            return
-        }
-
-        Log.d(
-            "MultiHopBLE",
-            "Transport requesting GATT connection"
-        )
-
-        client.connect(device)
-    }
-
-    /*
-     * BLE adresi üzerinden bir cihaza bağlanır.
-     *
-     * Üst katman yalnızca String adres gönderir.
-     * BluetoothDevice nesnesini burada oluştururuz.
-     *
-     * Gerçek bağlantı işlemini mevcut connect(device)
-     * fonksiyonuna bırakıyoruz.
-     */
+    /** Resolves the BLE address and delegates to the GATT client. */
     override fun connect(address: String) {
 
         // BLE adresi geçerli mi?
@@ -660,23 +454,35 @@ class AndroidBleTransport(
             "Connecting to peer address: $address"
         )
 
-        // Mevcut bağlantı mekanizmamızı kullan.
-        connect(device)
-    }
+        val client = gattClient
 
-    /*
-     * BLE Transport üzerinden mevcut
-     * GATT Client bağlantısını kapatır.
-     */
-    @Deprecated("Use disconnect(address)")
-    override fun disconnect() {
+        if (client == null) {
+            Log.e(
+                "MultiHopBLE",
+                "Cannot connect: GATT Client not attached"
+            )
+            return
+        }
 
         Log.d(
             "MultiHopBLE",
-            "Transport disconnect requested"
+            "Transport requesting GATT connection"
         )
 
-        gattClient?.disconnect()
+        client.connect(device)
+    }
+
+    /**
+     * Closes all outgoing BLE connections and cancels
+     * pending connection attempts.
+     */
+    override fun disconnectAll() {
+        Log.d(
+            "MultiHopBLE",
+            "Transport disconnect all requested"
+        )
+
+        gattClient?.disconnectAll()
     }
 
     /*
@@ -709,33 +515,6 @@ class AndroidBleTransport(
         // Yalnızca belirtilen cihazın bağlantısını kapat.
         client.disconnect(address)
     }
-
-    /*
-     * Gelen ham byte verisini GATT Client üzerinden gönderir.
-     *
-     * BLE Transport katmanı paketin içeriğini yorumlamaz.
-     */
-    @Deprecated("Use sendBytesTo(address, data)")
-    override fun sendBytes(data: ByteArray) {
-
-        val client = gattClient
-
-        if (client == null) {
-            Log.e(
-                "MultiHopBLE",
-                "Cannot send bytes: GATT Client not attached"
-            )
-            return
-        }
-
-        Log.d(
-            "MultiHopBLE",
-            "Transport forwarding ${data.size} bytes to GATT Client"
-        )
-
-        client.sendBytes(data)
-    }
-
 
     /*
      * BLE üzerinden belirli bir cihaza ham veri gönderir.
@@ -791,26 +570,10 @@ class AndroidBleTransport(
         return client.getMaxWriteSize(deviceAddress)
     }
 
-    /*
-    * GATT Client ile Transport katmanını bağlar.
-    *
-    * Client bağlantı durumu değiştiğinde
-    * Transport üzerinden diğer modüllere haber verir.
-    */
+    /** Forwards address-specific client connection events. */
     fun attachGattClient(client: BleGattClient) {
 
         gattClient = client
-
-        client.onConnectionChanged = { connected ->
-
-            Log.d(
-                "MultiHopBLE",
-                "Transport connection changed: $connected"
-            )
-
-            onConnectionChanged?.invoke(connected)
-        }
-
 
         /*
          * GATT Client'tan gelen cihaz bazlı bağlantı
@@ -829,40 +592,12 @@ class AndroidBleTransport(
             )
         }
 
-        /*
-        * GATT Client'ın ayrıntılı bağlantı durumunu
-        * Transport katmanına aktarıyoruz.
-        */
-        client.onStateChanged = { state ->
-
-            Log.d(
-                "MultiHopBLE",
-                "Transport state changed: $state"
-            )
-
-            onStateChanged?.invoke(state)
-        }
     }
 
-    /*
-    * GATT Server ile Transport katmanını birbirine bağlar.
-    *
-    * Server'a gelen ham veriler doğrudan
-    * BleTransport.onBytesReceived üzerinden iletilir.
-    */
+    /** Forwards received data together with the sender address. */
     fun attachGattServer(server: BleGattServer) {
 
         gattServer = server
-
-        server.onBytesReceived = { data ->
-
-            Log.d(
-                "MultiHopBLE",
-                "Transport received ${data.size} bytes from GATT Server"
-            )
-
-            onBytesReceived?.invoke(data)
-        }
 
         /*
          * GATT Server'dan gelen mesajı gönderen

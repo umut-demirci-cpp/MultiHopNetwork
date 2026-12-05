@@ -265,33 +265,81 @@ class NeighborManagerTest {
         assertEquals(listOf(bOut, bOut), transport.connects)
     }
 
+
     @Test
-    fun disconnect_marksInactive_andReconnectsOnNextScan() {
+    fun disconnect_marksInactive_andReconnectsAfterBackoff() {
         makeBActive()
 
-        manager.onPeerStateChanged(bOut, BleConnectionState.DISCONNECTED)
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.DISCONNECTED
+        )
 
-        assertEquals(NeighborState.INACTIVE, stateOf(b))
-        assertEquals(listOf("added 0B0B0B0B", "lost 0B0B0B0B"), events)
+        assertEquals(
+            NeighborState.INACTIVE,
+            stateOf(b)
+        )
+
+        assertEquals(
+            listOf("added 0B0B0B0B", "lost 0B0B0B0B"),
+            events
+        )
+
+        // Reconnection must be blocked during backoff.
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        assertEquals(
+            listOf(bOut),
+            transport.connects
+        )
+
+        // Wait until the backoff and maximum jitter expire.
+        executor.advanceBy(1_500L)
 
         manager.onPeerDiscovered(bOut, -60, b)
-        assertEquals(listOf(bOut, bOut), transport.connects)
+
+        assertEquals(
+            listOf(bOut, bOut),
+            transport.connects
+        )
     }
 
+
     @Test
-    fun connectionNotReadyInFifteenSeconds_isClosed_andRetried() {
+    fun connectionNotReadyInFifteenSeconds_isClosed_andRetriedAfterBackoff() {
+
         manager.start()
+
         manager.onPeerDiscovered(bOut, -60, b)
 
-        executor.advanceBy(14_000)
+        executor.advanceBy(14_000L)
+
         assertTrue(transport.disconnects.isEmpty())
 
-        executor.advanceBy(1_000)
-        assertEquals(listOf(bOut), transport.disconnects)
+        executor.advanceBy(1_000L)
 
-        // Bir sonraki tarama yeniden bağlanır.
+        assertEquals(
+            listOf(bOut),
+            transport.disconnects
+        )
+
+        // Retry must be blocked immediately after timeout.
         manager.onPeerDiscovered(bOut, -60, b)
-        assertEquals(listOf(bOut, bOut), transport.connects)
+
+        assertEquals(
+            listOf(bOut),
+            transport.connects
+        )
+
+        // Wait for the retry backoff to expire.
+        executor.advanceBy(1_500L)
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        assertEquals(
+            listOf(bOut, bOut),
+            transport.connects
+        )
     }
 
     @Test
@@ -310,22 +358,44 @@ class NeighborManagerTest {
         assertEquals(NeighborState.INACTIVE, stateOf(b))
     }
 
+
     @Test
     fun reconnectAfterSilence_isNotClosedAgainRightAway() {
+
         manager.start()
+
         makeBActive()
+
         repeat(6) {
-            executor.advanceBy(5_000)
+            executor.advanceBy(5_000L)
             manager.onPeerDiscovered(bOut, -60, b)
         }
+
         assertEquals(1, transport.disconnects.size)
 
-        // Bağlantı yeniden kuruldu.
-        manager.onPeerStateChanged(bOut, BleConnectionState.DISCONNECTED)
-        manager.onPeerDiscovered(bOut, -60, b)
-        manager.onPeerStateChanged(bOut, BleConnectionState.READY)
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.DISCONNECTED
+        )
 
-        executor.advanceBy(5_000)
+        // Reconnection must wait for backoff.
+        executor.advanceBy(1_500L)
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        // Verify that a new connection was actually requested.
+        assertEquals(
+            listOf(bOut, bOut),
+            transport.connects
+        )
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.READY
+        )
+
+        executor.advanceBy(5_000L)
+
         assertEquals(1, transport.disconnects.size)
     }
 
@@ -394,5 +464,266 @@ class NeighborManagerTest {
         makeBActive()
 
         assertEquals(listOf(b, c), manager.activeNeighbors().map { it.nodeId })
+    }
+
+
+    @Test
+    fun queuedConnection_doesNotTimeOutWhileWaiting() {
+
+        manager.start()
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.QUEUED
+        )
+
+        executor.advanceBy(10_000L)
+
+        // Cihaz hâlâ menzilimizde.
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        executor.advanceBy(10_000L)
+
+        assertTrue(transport.disconnects.isEmpty())
+
+        // Tekrarlanan scan yeni bağlantı isteği oluşturmamalı.
+        assertEquals(listOf(bOut), transport.connects)
+    }
+
+
+    @Test
+    fun queuedConnection_timeoutStartsWhenConnecting() {
+
+        manager.start()
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.QUEUED
+        )
+
+        executor.advanceBy(20_000L)
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        assertTrue(transport.disconnects.isEmpty())
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.CONNECTING
+        )
+
+        executor.advanceBy(14_000L)
+
+        assertTrue(transport.disconnects.isEmpty())
+
+        executor.advanceBy(1_000L)
+
+        assertEquals(listOf(bOut), transport.disconnects)
+    }
+
+
+    @Test
+    fun queuedConnection_isCancelledWhenNeighborExpires() {
+
+        manager.start()
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.QUEUED
+        )
+
+        executor.advanceBy(29_000L)
+
+        assertTrue(transport.disconnects.isEmpty())
+
+        executor.advanceBy(1_000L)
+
+        assertEquals(listOf(bOut), transport.disconnects)
+
+        assertTrue(manager.snapshot().isEmpty())
+    }
+
+
+    @Test
+    fun queuedConnection_canRetryAfterDisconnect() {
+
+        manager.start()
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.QUEUED
+        )
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.DISCONNECTED
+        )
+
+        executor.advanceBy(1_500L)
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        assertEquals(
+            listOf(bOut, bOut),
+            transport.connects
+        )
+    }
+
+
+    @Test
+    fun retryBackoff_increasesAndIsCapped() {
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        val delays = listOf(
+            1_000L,
+            2_000L,
+            4_000L,
+            8_000L,
+            16_000L,
+            16_000L
+        )
+
+        for (delay in delays) {
+
+            manager.onPeerStateChanged(
+                bOut,
+                BleConnectionState.DISCONNECTED
+            )
+
+            val previousCount = transport.connects.size
+
+            executor.advanceBy(delay - 1)
+
+            manager.onPeerDiscovered(bOut, -60, b)
+
+            assertEquals(
+                previousCount,
+                transport.connects.size
+            )
+
+            // Wait until the maximum jitter has expired.
+            executor.advanceBy(501L)
+
+            manager.onPeerDiscovered(bOut, -60, b)
+
+            assertEquals(
+                previousCount + 1,
+                transport.connects.size
+            )
+        }
+    }
+
+
+    @Test
+    fun retryBackoff_isIndependentForEachNeighbor() {
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.DISCONNECTED
+        )
+
+        // B is still waiting for its retry delay.
+        repeat(10) {
+            manager.onPeerDiscovered(bOut, -60, b)
+        }
+
+        // C should still be able to request a connection.
+        manager.onPeerDiscovered(cOut, -60, c)
+
+        assertEquals(
+            listOf(bOut, cOut),
+            transport.connects
+        )
+    }
+
+
+    @Test
+    fun successfulConnection_resetsRetryBackoff() {
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        repeat(2) { attempt ->
+
+            manager.onPeerStateChanged(
+                bOut,
+                BleConnectionState.DISCONNECTED
+            )
+
+            val delay =
+                (1_000L shl attempt) + 500L
+
+            executor.advanceBy(delay)
+
+            manager.onPeerDiscovered(bOut, -60, b)
+        }
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.READY
+        )
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.DISCONNECTED
+        )
+
+        val previousCount = transport.connects.size
+
+        executor.advanceBy(999L)
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        assertEquals(
+            previousCount,
+            transport.connects.size
+        )
+
+        executor.advanceBy(501L)
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        assertEquals(
+            previousCount + 1,
+            transport.connects.size
+        )
+    }
+
+
+    @Test
+    fun duplicateDisconnect_doesNotIncreaseBackoff() {
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.DISCONNECTED
+        )
+
+        executor.advanceBy(750L)
+
+        manager.onPeerStateChanged(
+            bOut,
+            BleConnectionState.DISCONNECTED
+        )
+
+        executor.advanceBy(750L)
+
+        manager.onPeerDiscovered(bOut, -60, b)
+
+        assertEquals(
+            listOf(bOut, bOut),
+            transport.connects
+        )
     }
 }
