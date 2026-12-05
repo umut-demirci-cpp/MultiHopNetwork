@@ -101,8 +101,27 @@ data class MeshSnapshot(
  * komşu keşfi algoritması gerçekleştirmez.
  * Mevcut modüllerin birlikte çalışmasını sağlar.
  */
-class MeshNode(context: Context) {
 
+class MeshNode internal constructor(
+    context: Context,
+    val myId: Int,
+    private val mainHandler: Handler,
+    private val executorFactory: () -> ScheduledExecutorService,
+    private val bleTransportFactory:
+    ((ScheduledExecutorService) -> AndroidBleTransport)? = null,
+    private val now: () -> Long = {
+        SystemClock.elapsedRealtime()
+    }
+) {
+
+    constructor(context: Context) : this(
+        context = context,
+        myId = NodeIdentity.get(context.applicationContext).nodeId,
+        mainHandler = Handler(Looper.getMainLooper()),
+        executorFactory = {
+            Executors.newSingleThreadScheduledExecutor()
+        }
+    )
     /*
      * Activity yerine Application Context saklıyoruz.
      *
@@ -121,7 +140,6 @@ class MeshNode(context: Context) {
      * Yeni bir kimlik sistemi oluşturmuyoruz.
      * Mevcut sınıfı doğrudan kullanıyoruz.
      */
-    val myId: Int = NodeIdentity.get(appContext).nodeId
 
     @Volatile
     private var networkExecutor: ScheduledExecutorService? = null
@@ -206,12 +224,6 @@ class MeshNode(context: Context) {
         mutableListOf<ReceivedMessage>()
 
     /*
-     * Ağ bilgilerini Android'in ana UI thread'ine
-     * aktarmak için kullanılan Handler.
-     */
-    private val mainHandler = Handler(Looper.getMainLooper())
-
-    /*
      * MeshSnapshot güncellemelerini dinleyecek
      * uygulama ekranının callback fonksiyonu.
      *
@@ -228,8 +240,7 @@ class MeshNode(context: Context) {
      * aynı thread üzerinde çalıştırabiliriz.
      */
     private fun createNetworkExecutor(): ScheduledExecutorService {
-
-        return Executors.newSingleThreadScheduledExecutor()
+        return executorFactory()
     }
 
     /*
@@ -242,6 +253,10 @@ class MeshNode(context: Context) {
     private fun createBleTransport(
         executor: ScheduledExecutorService
     ): AndroidBleTransport {
+
+        bleTransportFactory?.let {
+            return it(executor)
+        }
 
         val bleTransport = AndroidBleTransport(appContext)
 
@@ -285,7 +300,10 @@ class MeshNode(context: Context) {
             executor = executor,
 
             // Demo sırasında yok sayılacak cihazların ID'leri.
-            ignoredNodeIds = ignoredNodeIds
+            ignoredNodeIds = ignoredNodeIds,
+
+            now = now
+
         )
     }
 
@@ -310,7 +328,9 @@ class MeshNode(context: Context) {
             neighbors = neighbors,
 
             // Diğer ağ modülleriyle ortak iş parçacığı.
-            executor = executor
+            executor = executor,
+
+            now = now
         )
     }
 
@@ -345,8 +365,30 @@ class MeshNode(context: Context) {
             routing = routing,
 
             // Bütün ağ modüllerinin ortak iş parçacığı.
-            executor = executor
+            executor = executor,
+
+            now = now
         )
+    }
+
+    /**
+     * Checks whether the executor belongs to the current
+     * network session and the session is not stopping.
+     */
+    private fun isCurrentSession(
+        executor: ScheduledExecutorService
+    ): Boolean {
+        return !stopping && networkExecutor === executor
+    }
+
+    /**
+     * Checks whether the current session can process
+     * normal mesh network traffic.
+     */
+    private fun isNetworkReady(
+        executor: ScheduledExecutorService
+    ): Boolean {
+        return isCurrentSession(executor) && networkReady
     }
 
     /*
@@ -361,15 +403,14 @@ class MeshNode(context: Context) {
         executor: ScheduledExecutorService,
         action: () -> Unit
     ) {
-
-        if (stopping || networkExecutor !== executor) {
+        if (!isCurrentSession(executor)) {
             return
         }
 
         try {
             executor.execute {
 
-                if (!stopping && networkExecutor === executor) {
+                if (isCurrentSession(executor)) {
                     action()
                 }
             }
@@ -391,31 +432,29 @@ class MeshNode(context: Context) {
      * Bu nedenle bütün işlemleri ortak network executor
      * üzerinden gerçekleştiriyoruz.
      */
-
     private fun attachBleCallbacks(
         bleTransport: AndroidBleTransport,
         neighbors: NeighborManager,
         forwarding: ForwardingManager,
         executor: ScheduledExecutorService
     ) {
-
-        // Scan callbacks may arrive from Android threads.
         bleTransport.onPeerDiscovered = { address, rssi, nodeId ->
 
             postBleEvent(executor) {
-                neighbors.onPeerDiscovered(
-                    address,
-                    rssi,
-                    nodeId
-                )
+
+                if (isNetworkReady(executor)) {
+                    neighbors.onPeerDiscovered(
+                        address,
+                        rssi,
+                        nodeId
+                    )
+                }
             }
         }
 
-        // BleGattClient already dispatches connection events
-        // on the network executor.
         bleTransport.onPeerStateChanged = { address, state ->
 
-            if (!stopping && networkExecutor === executor) {
+            if (isNetworkReady(executor)) {
                 neighbors.onPeerStateChanged(
                     address,
                     state
@@ -423,16 +462,18 @@ class MeshNode(context: Context) {
             }
         }
 
-        // Incoming GATT data may arrive from another thread.
         bleTransport.onBytesReceivedFromPeer = { address, data ->
 
             val receivedData = data.copyOf()
 
             postBleEvent(executor) {
-                forwarding.onBytesReceived(
-                    address,
-                    receivedData
-                )
+
+                if (isNetworkReady(executor)) {
+                    forwarding.onBytesReceived(
+                        address,
+                        receivedData
+                    )
+                }
             }
         }
     }
@@ -461,7 +502,7 @@ class MeshNode(context: Context) {
                     source = source,
                     text = text,
                     hopCount = hopCount,
-                    receivedAt = SystemClock.elapsedRealtime()
+                    receivedAt = now()
                 )
 
                 // Mesajı listeye ekle.
@@ -482,6 +523,59 @@ class MeshNode(context: Context) {
         })
     }
 
+    /**
+     * Completes network initialization after the local
+     * GATT service has been successfully registered.
+     *
+     * Must run on the network executor.
+     */
+    private fun finishNetworkStartup(
+        executor: ScheduledExecutorService,
+        ble: AndroidBleTransport,
+        neighbors: NeighborManager,
+        routing: RoutingManager
+    ) {
+        if (!isCurrentSession(executor) || networkReady) {
+            return
+        }
+
+        try {
+            neighbors.start()
+
+            if (!isCurrentSession(executor)) return
+
+            routing.start()
+
+            if (!isCurrentSession(executor)) return
+
+            ble.startAdvertising(myId)
+
+            if (!isCurrentSession(executor)) return
+
+            ble.startScanning()
+
+            if (!isCurrentSession(executor)) return
+
+            networkReady = true
+
+            startSnapshotUpdates(executor)
+
+            Log.d(
+                "MultiHopNode",
+                "Mesh network started"
+            )
+
+        } catch (e: Exception) {
+
+            Log.e(
+                "MultiHopNode",
+                "Mesh network initialization failed",
+                e
+            )
+
+            cleanupNetwork(executor)
+        }
+    }
 
     /*
      * Mesh ağını güvenli şekilde başlatır.
@@ -573,57 +667,31 @@ class MeshNode(context: Context) {
 
                     onResult = { result ->
 
+
                         when (result) {
 
                             GattStartupResult.READY -> {
-                                try {
-                                    Log.d(
-                                        "MultiHopNode",
-                                        "GATT Server ready, starting network services"
-                                    )
 
-                                    ble.startAdvertising(myId)
-                                    ble.startScanning()
+                                finishNetworkStartup(
+                                    executor,
+                                    ble,
+                                    neighbors,
+                                    routing
+                                )
+                            }
 
-                                    neighbors.start()
-                                    routing.start()
+                            GattStartupResult.FAILED,
+                            GattStartupResult.TIMEOUT -> {
 
-                                    networkReady = true
+                                if (isCurrentSession(executor)) {
 
-                                    startSnapshotUpdates(executor)
-
-                                    Log.d(
-                                        "MultiHopNode",
-                                        "Mesh network started"
-                                    )
-
-                                } catch (e: Exception) {
                                     Log.e(
                                         "MultiHopNode",
-                                        "Mesh network startup failed",
-                                        e
+                                        "GATT startup unsuccessful: $result"
                                     )
 
                                     cleanupNetwork(executor)
                                 }
-                            }
-
-                            GattStartupResult.FAILED -> {
-                                Log.e(
-                                    "MultiHopNode",
-                                    "GATT Server startup failed"
-                                )
-
-                                cleanupNetwork(executor)
-                            }
-
-                            GattStartupResult.TIMEOUT -> {
-                                Log.e(
-                                    "MultiHopNode",
-                                    "GATT Server startup timed out"
-                                )
-
-                                cleanupNetwork(executor)
                             }
                         }
                     }
@@ -678,13 +746,17 @@ class MeshNode(context: Context) {
     private fun cleanupNetwork(
         executor: ScheduledExecutorService
     ) {
+        // Ignore cleanup requests belonging to old sessions.
+        if (networkExecutor !== executor) {
+            return
+        }
 
         stopping = true
         networkReady = false
 
-        try {
 
-            // BLE callback bağlantılarını kaldır.
+        try {
+            // Detach callbacks before closing BLE resources.
             transport?.onPeerDiscovered = null
             transport?.onPeerStateChanged = null
             transport?.onBytesReceivedFromPeer = null
@@ -701,18 +773,17 @@ class MeshNode(context: Context) {
                 routingManager?.stop()
             }
 
-            safeCleanup("Neighbor Discovery") {
-                neighborManager?.stop()
-            }
-
             safeCleanup("GATT Client") {
                 transport?.disconnect()
+            }
+
+            safeCleanup("Neighbor Discovery") {
+                neighborManager?.stop()
             }
 
             safeCleanup("GATT Server") {
                 transport?.stopGattServer()
             }
-
         }
         finally {
 
@@ -797,14 +868,13 @@ class MeshNode(context: Context) {
      */
     fun sendMessage(destination: Int, text: String) {
 
-        // Ağ başlatılmamışsa mesaj gönderme.
         val executor = networkExecutor
 
-        if (executor == null || stopping || !networkReady) {
+        if (executor == null || !isNetworkReady(executor)) {
 
             Log.w(
                 "MultiHopNode",
-                "Cannot send message: Mesh network is not running"
+                "Cannot send message: Mesh network is not ready"
             )
 
             return
@@ -813,6 +883,10 @@ class MeshNode(context: Context) {
         // Mesaj gönderme işlemini ortak ağ
         // iş parçacığına aktar.
         postBleEvent(executor) {
+
+            if (!isNetworkReady(executor)) {
+                return@postBleEvent
+            }
 
             if (!networkReady) {
                 return@postBleEvent
@@ -900,7 +974,9 @@ class MeshNode(context: Context) {
         // Bütün bilgileri tek bir veri yapısında topla.
         return MeshSnapshot(
             myId = myId,
-            running = networkReady && !stopping,
+            running = networkExecutor != null &&
+                    !stopping &&
+                    networkReady,
             neighbors = neighbors,
             routes = routes,
             knownDestinations = knownDestinations,
@@ -940,25 +1016,19 @@ class MeshNode(context: Context) {
      * Snapshot ağ thread'inde oluşturulur.
      * Ekrana gönderilmesi UI thread'inde yapılır.
      */
+
     private fun publishSnapshot(
         executor: ScheduledExecutorService
     ) {
-
-        // Ağ kapanıyorsa güncelleme oluşturma.
-        if (stopping || networkExecutor !== executor) {
+        if (!isNetworkReady(executor)) {
             return
         }
 
-        // Güncel ağ bilgilerini topla.
         val snapshot = createSnapshot()
 
-        // Ekran güncellemesini ana thread'e aktar.
         mainHandler.post {
 
-            // Eski veya kapanmış ağ oturumundan
-            // kalan güncellemeleri ekrana gönderme.
-            if (!stopping && networkExecutor === executor) {
-
+            if (isNetworkReady(executor)) {
                 snapshotObserver?.invoke(snapshot)
             }
         }
