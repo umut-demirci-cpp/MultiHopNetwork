@@ -1,6 +1,5 @@
 package com.bil499.multihopnetwork.testing
 
-import android.bluetooth.BluetoothDevice
 import com.bil499.multihopnetwork.ble.BleConnectionState
 import com.bil499.multihopnetwork.ble.BleTransport
 import com.bil499.multihopnetwork.protocol.Packet
@@ -12,7 +11,6 @@ import com.bil499.multihopnetwork.protocol.PacketCodec
  * Hiçbir şey göndermez; yapılan çağrıları kaydeder.
  * Testler bu kayıtlara bakarak modülün BLE'ye ne yaptığını kontrol eder.
  */
-@Suppress("OVERRIDE_DEPRECATION")
 class FakeBleTransport : BleTransport {
 
     // connect(address) çağrıları, sırayla.
@@ -62,14 +60,6 @@ class FakeBleTransport : BleTransport {
     override fun stopGattServer() {}
     override fun stopAdvertising() {}
 
-    // Eski (deprecated) üyeler: üst katmanlar kullanmaz.
-    override fun startAdvertising() {}
     override fun startAdvertising(nodeId: Int) {}
-    override var onDeviceFoundWithRssi: ((BluetoothDevice, Int) -> Unit)? = null
-    override fun connect(device: BluetoothDevice) {}
     override fun disconnectAll() {}
-    override fun sendBytes(data: ByteArray) {}
-    override var onBytesReceived: ((ByteArray) -> Unit)? = null
-    override var onConnectionChanged: ((Boolean) -> Unit)? = null
-    override var onStateChanged: ((BleConnectionState) -> Unit)? = null
 }

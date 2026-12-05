@@ -10,16 +10,14 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.app.ActivityCompat
-import java.util.UUID
+import com.bil499.multihopnetwork.ble.BleProtocolIds.SERVICE_UUID
+import com.bil499.multihopnetwork.ble.BleProtocolIds.CHARACTERISTIC_UUID
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 
 class BleGattServer(
     private val context: Context
 ) {
-    @Volatile
-    var onBytesReceived: ((ByteArray) -> Unit)? = null
-
     @Volatile
     var onBytesReceivedFromPeer:
             ((String, ByteArray) -> Unit)? = null
@@ -30,27 +28,6 @@ class BleGattServer(
      */
     private val bluetoothManager =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-
-
-    /*
-     * Advertising ve scanning sırasında kullandığımız Service UUID ile
-     * aynı UUID'yi burada da kullanıyoruz.
-     *
-     * Böylece keşfedilen BLE servisi ile GATT içerisindeki servis
-     * aynı projeye ait olur.
-     */
-    private val SERVICE_UUID =
-        UUID.fromString("12345678-1234-1234-1234-123456789abc")
-
-
-    /*
-     * Service içerisinde veri taşımak için ayrı bir Characteristic UUID.
-     *
-     * Service'i bir klasör gibi düşünürsek Characteristic,
-     * o klasör içerisindeki veri alanı gibi düşünülebilir.
-     */
-    private val CHARACTERISTIC_UUID =
-        UUID.fromString("87654321-4321-4321-4321-cba987654321")
 
 
     /*
@@ -171,23 +148,7 @@ class BleGattServer(
                         "GATT bytes received: ${receivedData.size} bytes"
                     )
 
-                    // Notify the legacy listener only for the current session.
-                    if (isCurrentSession(this, server)) {
-
-                        try {
-                            onBytesReceived?.invoke(
-                                receivedData.copyOf()
-                            )
-                        } catch (e: Exception) {
-                            Log.e(
-                                "MultiHopBLE",
-                                "Legacy receive callback failed",
-                                e
-                            )
-                        }
-                    }
-
-                    // Check the session again before notifying the peer listener.
+                    // Deliver only while this server session is current.
                     if (isCurrentSession(this, server)) {
 
                         try {

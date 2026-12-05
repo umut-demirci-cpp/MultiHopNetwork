@@ -9,7 +9,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.app.ActivityCompat
-import java.util.UUID
+import com.bil499.multihopnetwork.ble.BleProtocolIds.SERVICE_UUID
+import com.bil499.multihopnetwork.ble.BleProtocolIds.CHARACTERISTIC_UUID
 import android.bluetooth.BluetoothGattCharacteristic
 import java.util.ArrayDeque
 import java.util.concurrent.RejectedExecutionException
@@ -167,9 +168,6 @@ class BleGattClient(
             }
         }
         updateState(state)
-        onConnectionChanged?.invoke(
-            state == BleConnectionState.READY || state == BleConnectionState.CONNECTED
-        )
     }
 
     private fun finishAttempt(peer: PeerConnection) {
@@ -224,11 +222,6 @@ class BleGattClient(
             peer.state = BleConnectionState.DISCONNECTED
             val oldGatt = peer.gatt
             peer.gatt = null
-            if (bluetoothGatt === oldGatt) {
-                bluetoothGatt = connections.values.lastOrNull {
-                    it.state == BleConnectionState.READY
-                }?.gatt ?: connections.values.lastOrNull()?.gatt
-            }
             oldGatt
         }
         clearWriteQueue(peer)
@@ -237,15 +230,6 @@ class BleGattClient(
         refreshOverallState()
         onPeerStateChanged?.invoke(address, BleConnectionState.DISCONNECTED)
     }
-
-    /*
-    * GATT bağlantı durumu değiştiğinde çalışacak callback.
-    *
-    * true  = bağlantı kuruldu
-    * false = bağlantı kesildi veya kurulamadı
-    */
-    @Volatile
-    var onConnectionChanged: ((Boolean) -> Unit)? = null
 
     /*
      * Belirli bir BLE cihazının bağlantı durumunu bildirir.
@@ -264,13 +248,6 @@ class BleGattClient(
             ((String, BleConnectionState) -> Unit)? = null
 
     /*
-    * BLE bağlantısının ayrıntılı durumunu
-    * diğer modüllere bildirmek için kullanılır.
-    */
-    @Volatile
-    var onStateChanged: ((BleConnectionState) -> Unit)? = null
-
-    /*
      * Bağlantının mevcut durumunu saklar.
      */
     @Volatile
@@ -278,8 +255,7 @@ class BleGattClient(
         private set
 
     /*
-     * Durumu günceller ve değişiklik olduğunda
-     * dinleyicilere haber verir.
+     * Updates the aggregate diagnostic connection state.
      */
     private fun updateState(newState: BleConnectionState) {
 
@@ -294,30 +270,7 @@ class BleGattClient(
             "GATT state changed: $newState"
         )
 
-        onStateChanged?.invoke(newState)
     }
-
-    /*
-     * GATT Client'ın kurduğu bağlantıyı burada tutuyoruz.
-     *
-     * Başlangıçta bağlantı olmadığı için null değerindedir.
-     */
-    private var bluetoothGatt: BluetoothGatt? = null
-
-    /*
-    * Telefonun GATT Server üzerinde sunduğu
-    * MultiHop servisinin benzersiz kimliği.
-    */
-    private val SERVICE_UUID =
-        UUID.fromString("12345678-1234-1234-1234-123456789abc")
-
-    /*
-     * İleride mesaj gönderip almak için
-     * kullanacağımız characteristic'in kimliği.
-     */
-    private val CHARACTERISTIC_UUID =
-        UUID.fromString("87654321-4321-4321-4321-cba987654321")
-
 
     // Android may deliver callbacks before connectGatt() returns. Posting them
     // to the network executor lets the current connection task register its GATT
@@ -507,7 +460,6 @@ class BleGattClient(
             }
             synchronized(connectionsLock) {
                 peer.gatt = gatt
-                bluetoothGatt = gatt
             }
             Log.d("MultiHopBLE", "GATT connection requested: $address")
         } catch (e: Exception) {
@@ -525,42 +477,6 @@ class BleGattClient(
      * BLE katmanı paketin içeriğini yorumlamaz.
      * Yalnızca karşı cihaza taşır.
      */
-
-
-    /*
-     * Mevcut tek bağlantılı kullanım için
-     * geriye dönük uyumluluğu korur.
-     *
-     * Hedef cihaz belirtilmezse son kullanılan
-     * GATT bağlantısına mesaj gönderilir.
-     */
-    fun sendBytes(data: ByteArray) {
-        checkNetworkThread()
-
-        val gatt = bluetoothGatt
-
-        if (gatt == null) {
-            Log.e(
-                "MultiHopBLE",
-                "Cannot send bytes: No active GATT connection"
-            )
-            return
-        }
-
-        // Son kullanılan GATT bağlantısının cihazını bul.
-        val peer = findPeerConnection(gatt)
-
-        if (peer == null) {
-            Log.e(
-                "MultiHopBLE",
-                "Cannot send bytes: Peer connection not found"
-            )
-            return
-        }
-
-        // Mesajı bu cihazın kuyruğuna yönlendir.
-        sendBytesTo(peer.device.address, data)
-    }
 
 
     /*
@@ -1024,21 +940,6 @@ class BleGattClient(
             peer.writeQueue.clear()
             peer.writeInProgress = false
         }
-    }
-
-    /*
-     * Metin mesajlarını göndermek için yardımcı fonksiyon.
-     *
-    * Metni UTF-8 formatında byte dizisine dönüştürür
-    * ve asıl gönderme işlemini sendBytes() fonksiyonuna bırakır.
-    *
-    * Böylece eski Hello testimiz çalışmaya devam eder.
-    */
-    fun sendMessage(message: String) {
-
-        val data = message.toByteArray(Charsets.UTF_8)
-
-        sendBytes(data)
     }
 
     /*

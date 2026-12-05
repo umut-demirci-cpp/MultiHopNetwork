@@ -215,7 +215,6 @@ class BleGattServerIntegrationTest {
         val session = startSession()
         ready(session)
         var deliveries = 0
-        server.onBytesReceived = { deliveries++ }
         server.onBytesReceivedFromPeer = { _, _ -> deliveries++ }
 
         val foreign = mock(BluetoothGattCharacteristic::class.java)
@@ -231,13 +230,12 @@ class BleGattServerIntegrationTest {
     }
 
     @Test
-    fun listeners_receiveIndependentPayloads() {
+    fun receivedPayload_isIndependentOfFrameworkBuffer() {
         val session = startSession()
         ready(session)
         val original = byteArrayOf(7, 8)
         var received: ByteArray? = null
         var sender: String? = null
-        server.onBytesReceived = { it[0] = 99 }
         server.onBytesReceivedFromPeer = { peer, bytes ->
             sender = peer
             received = bytes
@@ -248,21 +246,27 @@ class BleGattServerIntegrationTest {
 
         assertEquals(address, sender)
         assertArrayEquals(byteArrayOf(7, 8), received)
+        assertNotSame(original, received)
+        received!![0] = 99
         assertEquals(7, original[0].toInt())
         expectResponse(session, 1, BluetoothGatt.GATT_SUCCESS)
     }
 
     @Test
-    fun legacyListenerFailure_doesNotPreventPeerDeliveryOrResponse() {
+    fun peerListenerFailure_doesNotPreventResponseOrLaterDelivery() {
         val session = startSession()
         ready(session)
         var deliveries = 0
-        server.onBytesReceived = { throw IllegalStateException("Listener failed") }
-        server.onBytesReceivedFromPeer = { _, _ -> deliveries++ }
+        server.onBytesReceivedFromPeer = { _, _ ->
+            deliveries++
+            if (deliveries == 1) throw IllegalStateException("Listener failed")
+        }
 
         write(session, 1)
-        assertEquals(1, deliveries)
+        write(session, 2)
+        assertEquals(2, deliveries)
         expectResponse(session, 1, BluetoothGatt.GATT_SUCCESS)
+        expectResponse(session, 2, BluetoothGatt.GATT_SUCCESS)
     }
 
     @Test
@@ -297,15 +301,18 @@ class BleGattServerIntegrationTest {
     }
 
     @Test
-    fun stopDuringLegacyDelivery_preventsFollowingPeerDeliveryAndResponse() {
+    fun stopDuringPeerDelivery_preventsResponseAndLaterDelivery() {
         val session = startSession()
         ready(session)
         var deliveries = 0
-        server.onBytesReceived = { server.stopServer() }
-        server.onBytesReceivedFromPeer = { _, _ -> deliveries++ }
+        server.onBytesReceivedFromPeer = { _, _ ->
+            deliveries++
+            server.stopServer()
+        }
 
         write(session, 1)
-        assertEquals(0, deliveries)
+        write(session, 2)
+        assertEquals(1, deliveries)
         verify(session.gatt).close()
         assertFalse(mockingDetails(session.gatt).invocations.any { it.method.name == "sendResponse" })
     }

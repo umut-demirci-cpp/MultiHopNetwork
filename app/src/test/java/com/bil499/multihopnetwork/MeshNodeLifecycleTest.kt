@@ -3,7 +3,7 @@ package com.bil499.multihopnetwork
 import android.content.Context
 import android.os.Handler
 import android.util.Log
-import com.bil499.multihopnetwork.ble.AndroidBleTransport
+import com.bil499.multihopnetwork.ble.BleTransport
 import com.bil499.multihopnetwork.ble.BleConnectionState
 import com.bil499.multihopnetwork.protocol.Packet
 import com.bil499.multihopnetwork.protocol.PacketCodec
@@ -37,7 +37,7 @@ class MeshNodeLifecycleTest {
         var receive: ((String, ByteArray) -> Unit)? = null
         var peerState: ((String, BleConnectionState) -> Unit)? = null
         var failScanning = false
-        val transport = mock(AndroidBleTransport::class.java) { call ->
+        val transport = mock(BleTransport::class.java) { call ->
             when (call.method.name) {
                 "setOnPeerDiscovered" -> {
                     discovery = call.arguments[0] as? ((String, Int, Int) -> Unit)

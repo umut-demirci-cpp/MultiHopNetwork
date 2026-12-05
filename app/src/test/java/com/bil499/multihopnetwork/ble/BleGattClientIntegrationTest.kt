@@ -838,7 +838,6 @@ class BleGattClientIntegrationTest {
             val operations = listOf<() -> Unit>(
                 { client.connect(b.device) },
                 { client.sendBytesTo("B", byteArrayOf(1)) },
-                { client.sendBytes(byteArrayOf(1)) },
                 { client.disconnect("B") },
                 { client.disconnectAll() }
             )
@@ -857,7 +856,7 @@ class BleGattClientIntegrationTest {
 
         val errors = task.get(5L, TimeUnit.SECONDS)
 
-        assertEquals(5, errors.size)
+        assertEquals(4, errors.size)
 
         errors.forEach { error ->
             assertTrue(error is IllegalStateException)

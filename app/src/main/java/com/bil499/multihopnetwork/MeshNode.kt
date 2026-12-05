@@ -6,6 +6,7 @@ import com.bil499.multihopnetwork.node.NodeIdentity
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import com.bil499.multihopnetwork.ble.AndroidBleTransport
+import com.bil499.multihopnetwork.ble.BleTransport
 import com.bil499.multihopnetwork.ble.BleGattClient
 import com.bil499.multihopnetwork.ble.BleGattServer
 import com.bil499.multihopnetwork.neighbor.NeighborManager
@@ -108,7 +109,7 @@ class MeshNode internal constructor(
     private val mainHandler: Handler,
     private val executorFactory: () -> ScheduledExecutorService,
     private val bleTransportFactory:
-    ((ScheduledExecutorService) -> AndroidBleTransport)? = null,
+    ((ScheduledExecutorService) -> BleTransport)? = null,
     private val now: () -> Long = {
         SystemClock.elapsedRealtime()
     }
@@ -178,7 +179,7 @@ class MeshNode internal constructor(
      *
      * MeshNode başlatılana kadar null kalacak.
      */
-    private var transport: AndroidBleTransport? = null
+    private var transport: BleTransport? = null
 
     /*
      * Komşu keşfini yöneten Neighbor Discovery nesnesi.
@@ -252,7 +253,7 @@ class MeshNode internal constructor(
      */
     private fun createBleTransport(
         executor: ScheduledExecutorService
-    ): AndroidBleTransport {
+    ): BleTransport {
 
         bleTransportFactory?.let {
             return it(executor)
@@ -283,7 +284,7 @@ class MeshNode internal constructor(
      * Yeni bir komşu keşfi algoritması yazmıyoruz.
      */
     private fun createNeighborManager(
-        bleTransport: AndroidBleTransport,
+        bleTransport: BleTransport,
         executor: ScheduledExecutorService,
         ignoredNodeIds: Set<Int>
     ): NeighborManager {
@@ -344,7 +345,7 @@ class MeshNode internal constructor(
      * Yalnızca ihtiyaç duyduğu modülleri bağlıyoruz.
      */
     private fun createForwardingManager(
-        bleTransport: AndroidBleTransport,
+        bleTransport: BleTransport,
         neighbors: NeighborManager,
         routing: RoutingManager,
         executor: ScheduledExecutorService
@@ -433,7 +434,7 @@ class MeshNode internal constructor(
      * üzerinden gerçekleştiriyoruz.
      */
     private fun attachBleCallbacks(
-        bleTransport: AndroidBleTransport,
+        bleTransport: BleTransport,
         neighbors: NeighborManager,
         forwarding: ForwardingManager,
         executor: ScheduledExecutorService
@@ -531,7 +532,7 @@ class MeshNode internal constructor(
      */
     private fun finishNetworkStartup(
         executor: ScheduledExecutorService,
-        ble: AndroidBleTransport,
+        ble: BleTransport,
         neighbors: NeighborManager,
         routing: RoutingManager
     ) {
