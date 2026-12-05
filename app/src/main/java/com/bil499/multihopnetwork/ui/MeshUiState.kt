@@ -92,7 +92,7 @@ data class DeviceUi(
     val neighborState: NeighborState?,
     val rssi: Int?,
 
-    // Uzaktaki cihaz için: kaç atlama, hangi komşu üzerinden.
+    // Uzaktaki cihaz için: kaç hop, hangi komşu üzerinden.
     val hops: Int?,
     val viaId: Int?,
     val viaName: String?,
@@ -113,14 +113,20 @@ data class DeviceUi(
 
 /*
  * Sohbetteki bir mesaj.
- * Giden mesajda status, gelen mesajda hopCount doludur.
+ * Giden mesajda status, gelen mesajda hops doludur.
  */
 data class ChatMessage(
     val key: String,
     val outgoing: Boolean,
     val text: String,
     val status: DeliveryStatus?,
-    val hopCount: Int?,
+
+    /*
+     * Gelen mesajın geçtiği bağlantı (hop) sayısı. Doğrudan komşudan
+     * gelen mesaj 1 hop; bir aracı üzerinden gelen 2 hop.
+     * Haritadaki ve yol tablosundaki hop sayısıyla aynı ölçüdür.
+     */
+    val hops: Int?,
 
     // Mesajın ekranda ilk görüldüğü duvar saati (ms).
     val wallTime: Long

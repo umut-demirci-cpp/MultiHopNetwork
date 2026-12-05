@@ -285,7 +285,7 @@ private fun DrawScope.drawDevice(
         TextStyle(color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     )
 
-    // Altında isim ve uzak cihazlar için atlama sayısı.
+    // Altında isim ve uzak cihazlar için hop sayısı.
     val below = center + Offset(0f, radius + 12.dp.toPx())
     drawCenteredText(
         measurer, shorten(device.name), below,
@@ -294,7 +294,7 @@ private fun DrawScope.drawDevice(
 
     if (device.kind == DeviceKind.REMOTE && device.hops != null) {
         drawCenteredText(
-            measurer, "${device.hops} atlama", below + Offset(0f, 15.dp.toPx()),
+            measurer, "${device.hops} hop", below + Offset(0f, 15.dp.toPx()),
             TextStyle(color = StatusColors.Remote, fontSize = 11.sp)
         )
     }

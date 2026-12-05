@@ -36,8 +36,8 @@ fun DeviceUi.statusColor(): Color = when {
 
 // Cihazın durumunu anlatan kısa yazı.
 fun DeviceUi.statusLabel(): String = when {
-    neighborState == NeighborState.ACTIVE -> "Komşu"
-    kind == DeviceKind.REMOTE -> "$hops atlama · $viaName üzerinden"
+    neighborState == NeighborState.ACTIVE -> "Komşu · 1 hop"
+    kind == DeviceKind.REMOTE -> "$hops hop · $viaName üzerinden"
     neighborState == NeighborState.CONNECTED -> "Bağlandı, HELLO bekleniyor"
     neighborState == NeighborState.DISCOVERED -> "Bulundu, bağlanıyor"
     neighborState == NeighborState.INACTIVE -> "Sessiz, HELLO gelmiyor"

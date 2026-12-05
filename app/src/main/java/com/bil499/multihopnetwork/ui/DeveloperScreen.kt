@@ -69,7 +69,7 @@ fun DeveloperScreen(state: MeshUiState) {
             for (r in state.routes) {
                 Mono(
                     "${Packet.idToHex(r.destination)} -> ${Packet.idToHex(r.nextHop)}  " +
-                            "${r.hopCount} atlama  (${(now - r.updateAt) / 1000} sn önce)\n" +
+                            "${r.hopCount} hop  (${(now - r.updateAt) / 1000} sn önce)\n" +
                             "  ${nameOf(r.destination)} -> ${nameOf(r.nextHop)}"
                 )
             }

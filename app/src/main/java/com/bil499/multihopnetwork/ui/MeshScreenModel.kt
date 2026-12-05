@@ -83,7 +83,7 @@ class MeshScreenModel(
         val key: String,
         val source: Int,
         val text: String,
-        val hopCount: Int,
+        val hops: Int,
         val wallTime: Long
     )
 
@@ -146,7 +146,13 @@ class MeshScreenModel(
             val key = "${message.source}:${message.receivedAt}"
             if (key in received) continue
 
-            received[key] = ReceivedEntry(key, message.source, message.text, message.hopCount, now)
+            /*
+             * Paketteki hopCount yolda kaç kez aktarıldığını sayar
+             * (doğrudan gelen pakette 0). Ekranda her yerde bağlantı
+             * sayısı (hop) gösterildiği için 1 ekliyoruz.
+             */
+            val hops = message.hopCount + 1
+            received[key] = ReceivedEntry(key, message.source, message.text, hops, now)
 
             val beingRead = conversationVisible && selectedId == message.source
             if (!beingRead) {
@@ -309,7 +315,7 @@ class MeshScreenModel(
                 .map { ChatMessage("o${it.packetId}", true, it.text, it.status, null, it.wallTime) }
             val got = received.values
                 .filter { it.source == selected }
-                .map { ChatMessage("i${it.key}", false, it.text, null, it.hopCount, it.wallTime) }
+                .map { ChatMessage("i${it.key}", false, it.text, null, it.hops, it.wallTime) }
             (sent + got).sortedBy { it.wallTime }
         }
 

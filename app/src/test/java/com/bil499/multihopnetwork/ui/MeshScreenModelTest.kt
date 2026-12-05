@@ -153,7 +153,19 @@ class MeshScreenModelTest {
         assertTrue(chat[0].outgoing)
         assertEquals(DeliveryStatus.DELIVERED, chat[0].status)
         assertEquals(1_000L, chat[0].wallTime)
-        assertEquals(1, chat[1].hopCount)
+        // Paket 1 kez aktarılmış: 2 hop.
+        assertEquals(2, chat[1].hops)
+    }
+
+    @Test
+    fun receivedMessage_hopsCountLinksNotRelays() {
+        model.selectConversation(b)
+        model.onSnapshot(snapshot(received = listOf(
+            ReceivedMessage(b, "doğrudan", 0, 1L),
+            ReceivedMessage(b, "iki aracı", 2, 2L)
+        )))
+
+        assertEquals(listOf(1, 3), model.state.conversation.map { it.hops })
     }
 
     @Test

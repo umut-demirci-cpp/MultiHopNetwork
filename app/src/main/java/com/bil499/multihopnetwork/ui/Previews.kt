@@ -12,7 +12,7 @@ import com.bil499.multihopnetwork.ui.theme.MultiHopNetworkTheme
 /*
  * Önizleme ve ekran görüntüsü testleri için örnek ağ:
  * Nur'un telefonu; Bilge ve Umut komşu, Oğuz Bilge üzerinden
- * 2 atlamada, Dicle'ye şu an ulaşılamıyor. Oğuz yok sayılıyor.
+ * 2 hop uzakta, Dicle'ye şu an ulaşılamıyor. Oğuz yok sayılıyor.
  */
 object SampleData {
 
@@ -47,8 +47,8 @@ object SampleData {
 
     val conversation = listOf(
         ChatMessage("o1", true, "Merhaba Oğuz, beni duyuyor musun?", DeliveryStatus.DELIVERED, null, 1_733_400_000_000),
-        ChatMessage("i1", false, "Evet! Mesajın Bilge üzerinden geldi.", null, 1, 1_733_400_004_000),
-        ChatMessage("o2", true, "Harika, çok atlamalı yol çalışıyor 🎉", DeliveryStatus.SENDING, null, 1_733_400_010_000)
+        ChatMessage("i1", false, "Evet! Mesajın Bilge üzerinden geldi.", null, 2, 1_733_400_004_000),
+        ChatMessage("o2", true, "Harika, multi-hop yol çalışıyor 🎉", DeliveryStatus.SENDING, null, 1_733_400_010_000)
     )
 
     val state = MeshUiState(

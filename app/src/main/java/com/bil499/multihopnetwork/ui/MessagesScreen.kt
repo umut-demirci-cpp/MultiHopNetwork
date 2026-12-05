@@ -41,7 +41,7 @@ import com.bil499.multihopnetwork.ui.theme.StatusColors
 
 /*
  * Sohbet ekranı: üstte cihaz seçimi, ortada mesajlar, altta yazma alanı.
- * Her giden mesajda teslim durumu, her gelen mesajda kaç aktarımla
+ * Her giden mesajda teslim durumu, her gelen mesajda kaç hop'ta
  * geldiği yazar.
  */
 @Composable
@@ -189,11 +189,11 @@ private fun MessageBubble(message: ChatMessage) {
                     if (message.outgoing) {
                         DeliveryLabel(message.status)
                     } else {
-                        val hops = message.hopCount ?: 0
+                        val hops = message.hops ?: 1
                         Text(
-                            text = if (hops == 0) "doğrudan" else "$hops aktarımla",
+                            text = if (hops <= 1) "1 hop · doğrudan" else "$hops hop",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (hops == 0) StatusColors.Active else StatusColors.Remote,
+                            color = if (hops <= 1) StatusColors.Active else StatusColors.Remote,
                             fontWeight = FontWeight.SemiBold
                         )
                     }

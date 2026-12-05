@@ -132,7 +132,7 @@ private fun DemoModeCard(state: MeshUiState, actions: MeshActions) {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "Aynı odadaki telefonlarla çok atlamalı bir ağ kurmak için aşağıdaki " +
+                "Aynı odadaki telefonlarla multi-hop bir ağ kurmak için aşağıdaki " +
                         "cihazlarda 'Yok say'ı aç ve Uygula'ya bas. Filtre iki telefonda da " +
                         "kurulmalı: A, C'yi yok sayıyorsa C de A'yı yok saymalı.",
                 style = MaterialTheme.typography.bodySmall,
