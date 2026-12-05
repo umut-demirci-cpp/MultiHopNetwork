@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Uygulama ikonunun arka planı (tema rengi Teal40 ile aynı). -->
-    <color name="ic_launcher_background">#FF006A6A</color>
+    <!--
+        Uygulama ikonunun arka planı. Logo şimdilik siyah-beyaz:
+        beyaz zemin, siyah logo (tools/icon_generator.py).
+        Açılış ekranında logonun arkasındaki daire de bu renktir.
+    -->
+    <color name="ic_launcher_background">#FFFFFFFF</color>
 
     <!-- Açılış ekranının zemini. Koyu tema için values-night'ta. -->
     <color name="splash_background">#FFF4FBFA</color>

@@ -1,100 +1,137 @@
 """
 Hoppidik uygulama ikonunun üreteci.
 
-Android'in VectorDrawable biçimi kesikli çizgiyi desteklemediği için
-zıplama izindeki noktalar eğri üzerinde hesaplanıp tek tek çizilir.
+Logo: solda dikey çubuk, ondan çıkıp sağa dönen ok başlı yay (zıplama),
+ortada halka ve nokta (hedef), halkanın sapı ile birlikte "hp".
+
+Ölçüler, 1024x1024'lük logo çiziminden alınmıştır; ikon için Android'in
+108x108'lik uyarlanabilir ikon alanına ölçeklenir. Logo, maskelenince
+kesilmesin diye ortadaki 66 birimlik güvenli dairenin içinde kalır.
+
+Şimdilik siyah-beyaz: beyaz zemin üzerinde siyah logo.
 
 Kullanım (proje kökünden):
-    python3 tools/icon_generator.py app/src/main/res/drawable
+    python3 tools/icon_generator.py app/src/main/res/drawable [önizleme.svg]
 
 Üretilen dosyalar: ic_launcher_foreground.xml, ic_launcher_background.xml,
 ic_launcher_monochrome.xml. Renk veya şekil değişikliği bu dosyada yapılır.
 """
 import math, sys
+
 out = sys.argv[1]
+preview = sys.argv[2] if len(sys.argv) > 2 else None
 
-# Düğümler: kaynak, aktarıcı, hedef. Yükselen merdiven.
-NODES = [((35, 68), 5.2), ((54, 56), 5.2), ((73, 44), 6.4)]
-# Her zıplama: başlangıç, kontrol noktası, bitiş (ikinci derece Bezier).
-HOPS = [((35, 68), (40, 45), (54, 56)), ((54, 56), (59, 33), (73, 44))]
-DOT_R = 1.6
-DOTS_PER_HOP = 4
+LOGO_COLOR = "#FF000000"
+BACKGROUND = "#FFFFFFFF"
 
-def bez(p0, c, p1, t):
-    return ((1-t)**2*p0[0] + 2*(1-t)*t*c[0] + t*t*p1[0], (1-t)**2*p0[1] + 2*(1-t)*t*c[1] + t*t*p1[1])
+# --- Logo ölçüleri (1024'lük çizimde) ---
+W = 87                     # bütün çizgilerin kalınlığı
+CENTER = (515, 580)        # halkanın ve yayın merkezi
+ARC_R = 338.5              # yayın orta çizgisinin yarıçapı
+ARC_END_DEG = 35.5         # yay, yatayın bu kadar üstünde biter (ok başında)
+RING_R = 173.5             # halkanın orta çizgisinin yarıçapı
+DOT_R = 62                 # ortadaki nokta
+BAR_X, BAR_TOP, BAR_BOTTOM = 176.5, 168, 855     # soldaki çubuk
+STEM_X, STEM_TOP = 341.5, 580                    # halkanın sapı
+ARROW = [(690, 453), (890, 312), (865, 490)]     # ok başı üçgeni
 
-def trail(p0, c, p1, r0, r1):
-    pts = [bez(p0, c, p1, i/400) for i in range(401)]
-    acc, last, dots = 0.0, pts[0], []
-    lengths = [0.0]
-    for p in pts[1:]:
-        acc += math.dist(last, p); lengths.append(acc); last = p
-    total = acc
-    start, end = r0 + 3.0, total - r1 - 3.0
-    n = DOTS_PER_HOP - 1
-    gap = (end - start) / n
-    for k in range(n + 1):
-        target = start + k * gap
-        i = min(range(len(lengths)), key=lambda j: abs(lengths[j] - target))
-        dots.append(pts[i])
-    return dots
+# --- 1024'lük çizimden 108'lik ikon alanına ---
+LOGO_MID = (511.5, 511.5)
+# En uzak noktalar soldaki çubuğun yuvarlak uçları: merkezden 523,5 birim.
+SCALE = 33 / 523.5
 
-def circle(x, y, r):
-    return f"M{x-r:.2f},{y:.2f}a{r:.2f},{r:.2f} 0,1 0,{2*r:.2f},0a{r:.2f},{r:.2f} 0,1 0,{-2*r:.2f},0Z"
+def p(x, y):
+    return (54 + (x - LOGO_MID[0]) * SCALE, 54 + (y - LOGO_MID[1]) * SCALE)
 
-dots = []
-for (p0, c, p1), (_, r0), (_, r1) in zip(HOPS, NODES[:-1], NODES[1:]):
-    dots += trail(p0, c, p1, r0, r1)
+def s(v):
+    return v * SCALE
 
-white = "".join(circle(x, y, DOT_R) for x, y in dots) + "".join(circle(x, y, r) for (x, y), r in NODES[:-1])
-(tx, ty), tr = NODES[-1]
-target = circle(tx, ty, tr)
+def f(v):
+    return f"{v:.3f}".rstrip("0").rstrip(".")
 
-def vector(paths):
-    body = "\n".join(f'    <path\n        android:fillColor="{color}"\n        android:pathData="{d}" />' for color, d in paths)
-    return f'''<?xml version="1.0" encoding="utf-8"?>
-<!-- Hoppidik ikonu: noktadan noktaya zıplayarak hedefe (sarı) ulaşan mesaj.
-     Bu dosya tools/icon_generator.py ile üretildi; elle düzenlemek yerine üreteci değiştirin. -->
+def pt(x, y):
+    a, b = p(x, y)
+    return f"{f(a)},{f(b)}"
+
+# Çizgi (stroke) olarak çizilen parçalar: (yol, uç biçimi)
+strokes = []
+# Soldaki çubuk.
+strokes.append((f"M{pt(BAR_X, BAR_TOP)} L{pt(BAR_X, BAR_BOTTOM)}", "round"))
+# Halkanın sapı.
+strokes.append((f"M{pt(STEM_X, STEM_TOP)} L{pt(STEM_X, BAR_BOTTOM)}", "round"))
+# Yay: soldan başlar, üstten geçer, sağ üstte ok başında biter.
+cx, cy = CENTER
+a = math.radians(ARC_END_DEG)
+end = (cx + ARC_R * math.cos(a), cy - ARC_R * math.sin(a))
+r = f(s(ARC_R))
+strokes.append((f"M{pt(cx - ARC_R, cy)} A{r},{r} 0 0,1 {pt(*end)}", "butt"))
+# Halka.
+rr = f(s(RING_R))
+strokes.append((
+    f"M{pt(cx - RING_R, cy)} A{rr},{rr} 0 1,1 {pt(cx + RING_R, cy)} "
+    f"A{rr},{rr} 0 1,1 {pt(cx - RING_R, cy)} Z", "butt"))
+
+# Dolu parçalar.
+dr = f(s(DOT_R))
+fills = [
+    f"M{pt(cx - DOT_R, cy)} A{dr},{dr} 0 1,1 {pt(cx + DOT_R, cy)} "
+    f"A{dr},{dr} 0 1,1 {pt(cx - DOT_R, cy)} Z",
+    "M" + " L".join(pt(*q) for q in ARROW) + " Z",
+]
+
+def vector(color):
+    lines = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        "<!-- tools/icon_generator.py tarafından üretildi; elle düzenlemeyin. -->",
+        '<vector xmlns:android="http://schemas.android.com/apk/res/android"',
+        '    android:width="108dp"',
+        '    android:height="108dp"',
+        '    android:viewportWidth="108"',
+        '    android:viewportHeight="108">',
+    ]
+    for d, cap in strokes:
+        lines += [
+            "    <path",
+            f'        android:pathData="{d}"',
+            f'        android:strokeColor="{color}"',
+            f'        android:strokeWidth="{f(s(W))}"',
+            f'        android:strokeLineCap="{cap}" />',
+        ]
+    for d in fills:
+        lines += [
+            "    <path",
+            f'        android:pathData="{d}"',
+            f'        android:fillColor="{color}" />',
+        ]
+    lines.append("</vector>")
+    return "\n".join(lines) + "\n"
+
+open(f"{out}/ic_launcher_foreground.xml", "w").write(vector(LOGO_COLOR))
+# Tema ikonları (Android 13+): sistem bu şekli kendi rengiyle boyar.
+open(f"{out}/ic_launcher_monochrome.xml", "w").write(vector(LOGO_COLOR))
+
+background = f"""<?xml version="1.0" encoding="utf-8"?>
+<!-- tools/icon_generator.py tarafından üretildi; elle düzenlemeyin. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-{body}
+    <path
+        android:pathData="M0,0h108v108h-108z"
+        android:fillColor="{BACKGROUND}" />
 </vector>
-'''
+"""
+open(f"{out}/ic_launcher_background.xml", "w").write(background)
 
-def ring(r, w=1.5):
-    return circle(54, 54, r + w/2) + circle(54, 54, r - w/2)
-
-open(f"{out}/ic_launcher_foreground.xml", "w").write(vector([("#FFFFFFFF", white), ("#FFFFC857", target)]))
-open(f"{out}/ic_launcher_monochrome.xml", "w").write(vector([("#FFFFFFFF", white + target)]))
-
-bg = f'''<?xml version="1.0" encoding="utf-8"?>
-<!-- Hoppidik ikonu arka planı: uygulama rengi ve radar halkaları.
-     Bu dosya tools/icon_generator.py ile üretildi. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="@color/ic_launcher_background"
-        android:pathData="M0,0h108v108h-108z" />
-    <path
-        android:fillColor="#1FFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="{ring(22)}" />
-    <path
-        android:fillColor="#17FFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="{ring(34)}" />
-    <path
-        android:fillColor="#0FFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="{ring(46)}" />
-</vector>
-'''
-open(f"{out}/ic_launcher_background.xml", "w").write(bg)
-
-print(len(dots), "dots")
+# İsteğe bağlı: tarayıcıda/ImageMagick'te bakmak için SVG önizleme.
+if preview:
+    svg = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="864" height="864">',
+           '<rect width="108" height="108" fill="#fff"/>']
+    for d, cap in strokes:
+        svg.append(f'<path d="{d}" fill="none" stroke="#000" stroke-width="{f(s(W))}" stroke-linecap="{cap}"/>')
+    for d in fills:
+        svg.append(f'<path d="{d}" fill="#000"/>')
+    svg.append('<circle cx="54" cy="54" r="33" fill="none" stroke="#f00" stroke-width="0.3"/>')
+    svg.append("</svg>")
+    open(preview, "w").write("\n".join(svg))

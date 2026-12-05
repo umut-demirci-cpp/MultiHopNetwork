@@ -3,7 +3,7 @@
 
     <!--
         Android 12 ve üstü: uygulama açılırken sistemin gösterdiği açılış ekranı.
-        Ortada uygulama renginde bir daire içinde Hoppidik simgesi;
+        Ortada beyaz bir daire içinde Hoppidik logosu;
         zemin açık temada açık, koyu temada koyu.
     -->
     <style name="Theme.MultiHopNetwork" parent="android:Theme.Material.Light.NoActionBar">
