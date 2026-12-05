@@ -67,6 +67,12 @@ class NeighborManager(
         // Bağlantı isteği BLE scheduler içerisinde sıra bekliyor.
         var connectionQueued = false
 
+        // Number of consecutive connection failures.
+        var consecutiveFailures = 0
+
+        // Earliest time at which another connection may be requested.
+        var nextConnectAt = 0L
+
         var lastHelloAt: Long? = null
 
         // INACTIVE ile DISCOVERED/CONNECTED'ı ayırmak için.
@@ -222,6 +228,7 @@ class NeighborManager(
 
             BleConnectionState.CONNECTED -> return
 
+
             BleConnectionState.READY -> {
 
                 entry.linkReady = true
@@ -229,16 +236,29 @@ class NeighborManager(
                 entry.connectRequestedAt = null
                 entry.connectionQueued = false
 
-                // HELLO'yu 3 saniye beklemeden hemen gönder.
+                resetConnectionBackoff(entry)
+
+                // Send HELLO immediately.
                 sendHello(address)
             }
 
             BleConnectionState.DISCONNECTED -> {
 
+                val hadConnection =
+                    entry.linkReady ||
+                            entry.connectRequestedAt != null
+
+                // Ignore duplicate disconnection notifications.
+                if (!hadConnection) {
+                    return
+                }
+
                 entry.linkReady = false
                 entry.linkReadyAt = null
                 entry.connectRequestedAt = null
                 entry.connectionQueued = false
+
+                recordConnectionFailure(entry, time)
             }
         }
 
@@ -339,6 +359,7 @@ class NeighborManager(
              * başarısız) kapat. BLE katmanı kayıtlı bir adrese ikinci kez
              * bağlanmadığı için kapatmazsak bir daha hiç bağlanamayız.
              */
+
             val requestedAt = entry.connectRequestedAt
 
             if (requestedAt != null &&
@@ -346,12 +367,17 @@ class NeighborManager(
                 address != null &&
                 time - requestedAt >= CONNECT_TIMEOUT_MS
             ) {
-                log("Connection to ${hex(entry)} not READY in time, closing")
-
-                transport.disconnect(address)
+                log(
+                    "Connection to ${hex(entry)} " +
+                            "not READY in time, closing"
+                )
 
                 entry.connectRequestedAt = null
                 entry.connectionQueued = false
+
+                recordConnectionFailure(entry, time)
+
+                transport.disconnect(address)
             }
 
             /*
@@ -361,16 +387,25 @@ class NeighborManager(
              * yoksa her saniye yeniden disconnect çağrılırdı.
              */
             // Son HELLO veya bağlantının READY olduğu an, hangisi yeniyse.
-            val quietSince = listOfNotNull(entry.lastHelloAt, entry.linkReadyAt).maxOrNull()
+
+            val quietSince = listOfNotNull(
+                entry.lastHelloAt,
+                entry.linkReadyAt
+            ).maxOrNull()
+
             if (entry.linkReady &&
                 address != null &&
                 quietSince != null &&
                 time - quietSince >= REMOVE_TIMEOUT_MS
             ) {
                 log("Link to ${hex(entry)} silent, closing")
-                transport.disconnect(address)
+
                 entry.linkReady = false
                 entry.linkReadyAt = null
+
+                recordConnectionFailure(entry, time)
+
+                transport.disconnect(address)
             }
 
             // 30 saniyedir hiç haber yok: satırı sil.
@@ -416,15 +451,58 @@ class NeighborManager(
         }
     }
 
+    private fun recordConnectionFailure(
+        entry: Entry,
+        time: Long
+    ) {
+        entry.consecutiveFailures =
+            (entry.consecutiveFailures + 1)
+                .coerceAtMost(MAX_FAILURE_COUNT)
+
+        val exponent = entry.consecutiveFailures - 1
+
+        val delay = (
+                RETRY_INITIAL_DELAY_MS * (1L shl exponent)
+                ).coerceAtMost(RETRY_MAX_DELAY_MS)
+
+        val jitter = random.nextLong(
+            0L,
+            RETRY_JITTER_MS + 1
+        )
+
+        val retryDelay = delay + jitter
+
+        entry.nextConnectAt = time + retryDelay
+
+        log(
+            "Retry backoff for ${hex(entry)}: " +
+                    "${retryDelay}ms, " +
+                    "failure level=${entry.consecutiveFailures}"
+        )
+    }
+
+    private fun resetConnectionBackoff(entry: Entry) {
+        entry.consecutiveFailures = 0
+        entry.nextConnectAt = 0L
+    }
+
     /*
      * Bağlantı yoksa ve bağlanma denemesi sürmüyorsa bağlan.
      */
+
 
     private fun connectIfNeeded(entry: Entry, time: Long) {
 
         val address = entry.sendAddress ?: return
 
-        if (entry.linkReady || entry.connectRequestedAt != null) {
+        if (entry.linkReady ||
+            entry.connectRequestedAt != null
+        ) {
+            return
+        }
+
+        // Do not reconnect before the backoff expires.
+        if (time < entry.nextConnectAt) {
             return
         }
 
@@ -515,18 +593,23 @@ class NeighborManager(
      * Açık veya açılmakta olan bağlantıyı kapatır.
      */
 
+
     private fun closeLink(entry: Entry) {
 
         val address = entry.sendAddress ?: return
 
-        if (entry.linkReady || entry.connectRequestedAt != null) {
-            transport.disconnect(address)
-        }
+        val shouldDisconnect =
+            entry.linkReady ||
+                    entry.connectRequestedAt != null
 
         entry.linkReady = false
         entry.linkReadyAt = null
         entry.connectRequestedAt = null
         entry.connectionQueued = false
+
+        if (shouldDisconnect) {
+            transport.disconnect(address)
+        }
     }
 
     /*
@@ -612,5 +695,11 @@ class NeighborManager(
         const val RSSI_UPDATE_THRESHOLD = 3
 
         const val UPDATE_MIN_INTERVAL_MS = 1_000L
+
+        const val RETRY_INITIAL_DELAY_MS = 1_000L
+        const val RETRY_MAX_DELAY_MS = 16_000L
+        const val RETRY_JITTER_MS = 500L
+
+        private const val MAX_FAILURE_COUNT = 5
     }
 }
