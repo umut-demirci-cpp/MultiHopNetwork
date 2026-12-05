@@ -269,9 +269,13 @@ class MeshScreenModel(
         val neighbors = snapshot?.neighbors.orEmpty()
         val routes = snapshot?.routes.orEmpty()
 
-        // Yok sayılan cihazlar komşu tablosuna girmez; listede kalsınlar.
+        /*
+         * Yok sayılan cihazlar komşu tablosuna girmez; isim verilen (elle
+         * eklenen) cihazlar hiç görülmemiş olabilir. Hepsi listede kalsın.
+         */
         knownDevices.addAll(appliedFilter)
         knownDevices.addAll(pendingFilter)
+        knownDevices.addAll(aliasBook.namedIds())
         knownDevices.remove(myId)
 
         val devices = knownDevices.map { id ->

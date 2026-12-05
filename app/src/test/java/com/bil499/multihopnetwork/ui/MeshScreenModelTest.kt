@@ -121,6 +121,15 @@ class MeshScreenModelTest {
     }
 
     @Test
+    fun namingAnUnseenDevice_addsItToTheList() {
+        model.setAlias(d, "Dicle")
+
+        val device = model.state.device(d)!!
+        assertEquals("Dicle", device.name)
+        assertEquals(DeviceKind.OFFLINE, device.kind)
+    }
+
+    @Test
     fun aliasChanges_areShownImmediately() {
         model.onSnapshot(snapshot(neighbors = listOf(neighbor(b))))
 
