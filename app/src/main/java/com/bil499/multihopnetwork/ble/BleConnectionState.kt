@@ -9,6 +9,9 @@ enum class BleConnectionState {
     // Henüz bağlantı yok.
     DISCONNECTED,
 
+    // Bağlantı isteği sırada bekliyor.
+    QUEUED,
+
     // Bağlantı kurulmaya çalışılıyor.
     CONNECTING,
 

@@ -2,7 +2,7 @@ package com.bil499.multihopnetwork.forwarding
 
 import android.os.SystemClock
 import android.util.Log
-import com.bil499.multihopnetwork.ble.BleTransport
+import com.bil499.multihopnetwork.ble.PeerPacketSender
 import com.bil499.multihopnetwork.neighbor.NeighborDirectory
 import com.bil499.multihopnetwork.node.NodeIdentity
 import com.bil499.multihopnetwork.protocol.Packet
@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
  */
 class ForwardingManager(
     private val myId: Int,
-    private val transport: BleTransport,
+    private val transport: PeerPacketSender,
     private val neighbors: NeighborDirectory,
     private val routing: RoutingManager,
     private val executor: ScheduledExecutorService,
